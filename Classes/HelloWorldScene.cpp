@@ -241,6 +241,10 @@ bool HelloWorld::init()
     Vec2 screenCentre(origin.x + visibleSize.width / 2, origin.y + visibleSize.height / 2);
     auto zoomListener = EventListenerKeyboard::create();
     zoomListener->onKeyPressed = [world, ship, screenCentre, origin, visibleSize, farStars, midStars, nearStars, fleet](EventKeyboard::KeyCode key, Event*) {
+        if (key == EventKeyboard::KeyCode::KEY_ESCAPE) {
+            Director::getInstance()->end();
+            return;
+        }
         fleet->onKey(key);
         float s = world->getScale();
         if (key == EventKeyboard::KeyCode::KEY_MINUS || key == EventKeyboard::KeyCode::KEY_KP_MINUS) {
