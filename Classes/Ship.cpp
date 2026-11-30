@@ -43,6 +43,21 @@ Ship::~Ship()
 // Implementation of the keyboard event callback function prototype
 void Ship::onKeyPressed(cocos2d::EventKeyboard::KeyCode keyCode, cocos2d::Event* event)
 {
+	// Double-tap a side key to strafe. Held keys repeating do not count as a second tap.
+	if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_LEFT_ARROW || keyCode == cocos2d::EventKeyboard::KeyCode::KEY_RIGHT_ARROW) {
+		const int side = keyCode == cocos2d::EventKeyboard::KeyCode::KEY_LEFT_ARROW ? 0 : 1;
+		bool &held = side == 0 ? leftHeld : rightHeld;
+		if (!held) {
+			held = true;
+			if (tapTime - lastPressTime[side] < 0.3f) {
+				strafe(side == 0 ? -1 : 1);
+				strafeHold[side] = true;
+				lastPressTime[side] = -10.0f;
+			} else {
+				lastPressTime[side] = tapTime;
+			}
+		}
+	}
 	if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_LEFT_ARROW)
 		this->rotatingLeft = true;
 	else if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_RIGHT_ARROW)
@@ -67,8 +82,29 @@ void Ship::onKeyPressed(cocos2d::EventKeyboard::KeyCode keyCode, cocos2d::Event*
 	}
 }
 
+// Sideways boost: lifts the sideways speed to 100 px/s in the tapped direction, keeping the nose speed. Cancels the launch jet.
+void Ship::strafe(int side)
+{
+	const float r = getRotation() * (float)M_PI / 180.0f;
+	const cocos2d::Vec2 right(cosf(r), -sinf(r));
+	const float lateral = velX * right.x + velY * right.y;
+	if (lateral * side < 100.0f) {
+		const float dv = 100.0f * side - lateral;
+		velX += right.x * dv;
+		velY += right.y * dv;
+	}
+	strafeSide = side;
+	strafeClock = 0.5f;
+	launchClock = -1.0f;
+	launchSoundPending = true; // plays the same boost sound as the spacebar
+}
+
 void Ship::onKeyReleased(cocos2d::EventKeyboard::KeyCode keyCode, cocos2d::Event* event)
 {
+	if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_LEFT_ARROW)
+		leftHeld = strafeHold[0] = false;
+	else if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_RIGHT_ARROW)
+		rightHeld = strafeHold[1] = false;
 	if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_LEFT_ARROW)
 		this->rotatingLeft = false;
 	else if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_RIGHT_ARROW)
@@ -143,6 +179,23 @@ void Ship::brakeRetro(float delta)
 void Ship::updateRetroFlame()
 {
 	retroFlame->clear();
+
+	// Strafe steam: puffs from a nose jet and a base jet, venting opposite to the sideways push.
+	if (strafeClock > 0.0f) {
+		const float fade = strafeClock / 0.5f;
+		const float exhaust = -(float)strafeSide;
+		for (int jet = 0; jet < 2; ++jet) {
+			const float jy = jet == 0 ? 8.0f : -3.0f; // nose and base, in the ship's frame
+			for (int i = 0; i < 6; ++i) {
+				const float phase = fmodf(shockClock * 2.5f + i / 6.0f + jet * 0.37f, 1.0f);
+				const float dist = 2.0f + phase * 14.0f;
+				const cocos2d::Vec2 c(exhaust * dist, jy + sinf(i * 2.3f + shockClock * 9.0f) * 0.8f);
+				const float rad = 1.0f + phase * 2.5f;
+				const float a = 0.35f * fade * (1.0f - phase);
+				retroFlame->drawSolidCircle(c, rad, 0.0f, 12, cocos2d::Color4F(0.9f, 0.95f, 1.0f, a));
+			}
+		}
+	}
 
 	// White-hot launch jet: three stacked tapered flames from the nozzle, fading and flickering over about 1.2 s.
 	if (launchClock >= 0.0f) {
@@ -234,10 +287,12 @@ void Ship::updateRetroFlame()
 void Ship::update(float delta)
 {
 	shockClock += delta;
-	if (rotatingLeft) {
+	tapTime += delta;
+	strafeClock -= delta;
+	if (rotatingLeft && !strafeHold[0]) {
 		this->setRotation(this->getRotation() - (100 * delta));
 	}
-	if (rotatingRight) {
+	if (rotatingRight && !strafeHold[1]) {
 		this->setRotation(this->getRotation() + (100 * delta));
 	}
 	// Textures are cached once and swapped only when the thrust state changes.
