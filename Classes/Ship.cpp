@@ -24,6 +24,9 @@ Ship::Ship(cocos2d::Label *lblCoords, cocos2d::Node *farStars, cocos2d::Node *mi
 	// Ring centred on the hull's drawn centre, which sits up and right of the node origin.
 	retroFlame->setPosition(cocos2d::Vec2(4.42f, 4.13f));
 	this->addChild(retroFlame, -1);
+	launchFx = cocos2d::DrawNode::create();
+	launchFx->setPosition(cocos2d::Vec2(4.42f, 4.13f));
+	this->addChild(launchFx, 1);
 	this->scheduleUpdate();
 
 	this->lblCoords->setString("init");
@@ -176,16 +179,41 @@ void Ship::brakeRetro(float delta)
 	retroFiring = true;
 }
 
+// Launch jet: a tapered flame whose edges ripple and whose tip sways, so it reads as hot gas rather than a solid shape.
+static void drawFlame(cocos2d::DrawNode *node, const cocos2d::Vec2 *poly, float w, float t, cocos2d::Color4F col)
+{
+	const cocos2d::Vec2 base((poly[0].x + poly[1].x) * 0.5f, poly[0].y);
+	const float len = base.y - poly[2].y;
+	const int segs = 12;
+	cocos2d::Vec2 prevL, prevR;
+	for (int k = 0; k <= segs; ++k) {
+		const float s = (float)k / segs;
+		const float width = w * (1.0f - powf(s, 1.5f)) * (1.0f + 0.25f * sinf(s * 9.0f + t * 40.0f));
+		const float sway = 0.6f * sinf(t * 23.0f + s * 5.0f) * s;
+		const float y = base.y - s * len;
+		const cocos2d::Vec2 c(base.x + sway, y);
+		const cocos2d::Vec2 lf(c.x - width, y), rt(c.x + width, y);
+		if (k > 0) {
+			const cocos2d::Color4F segCol(col.r, col.g, col.b, col.a * (1.0f - 0.6f * s));
+			node->drawTriangle(prevL, prevR, rt, segCol);
+			node->drawTriangle(prevL, rt, lf, segCol);
+		}
+		prevL = lf;
+		prevR = rt;
+	}
+}
+
 void Ship::updateRetroFlame()
 {
 	retroFlame->clear();
+	launchFx->clear();
 
 	// Strafe steam: puffs from a nose jet and a base jet, venting opposite to the sideways push.
 	if (strafeClock > 0.0f) {
 		const float fade = strafeClock / 0.5f;
 		const float exhaust = -(float)strafeSide;
 		for (int jet = 0; jet < 2; ++jet) {
-			const float jy = jet == 0 ? 8.0f : -3.0f; // nose and base, in the ship's frame
+			const float jy = jet == 0 ? 6.0f : -3.0f; // nose and base, in the ship's frame
 			for (int i = 0; i < 6; ++i) {
 				const float phase = fmodf(shockClock * 2.5f + i / 6.0f + jet * 0.37f, 1.0f);
 				const float dist = 2.0f + phase * 14.0f;
@@ -221,7 +249,7 @@ void Ship::updateRetroFlame()
 					cocos2d::Vec2(nx + L.w, ny),
 					cocos2d::Vec2(nx, ny - len),
 				};
-				retroFlame->drawSolidPoly(poly, 3, L.col);
+				drawFlame(launchFx, poly, L.w, t, L.col);
 			}
 		}
 	}
@@ -289,6 +317,9 @@ void Ship::update(float delta)
 	shockClock += delta;
 	tapTime += delta;
 	strafeClock -= delta;
+	if (disabled) {
+		return;
+	}
 	if (rotatingLeft && !strafeHold[0]) {
 		this->setRotation(this->getRotation() - (100 * delta));
 	}

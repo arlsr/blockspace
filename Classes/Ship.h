@@ -32,6 +32,7 @@ private:
 	bool retroBraking = false;
 	bool retroFiring = false;
 	cocos2d::DrawNode *retroFlame = nullptr;
+	cocos2d::DrawNode *launchFx = nullptr; // launch jet, drawn over the hull
 	// Seconds since the last spacebar launch, or negative when no launch jet is firing.
 	float launchClock = -1.0f;
 	// Double-tap strafe: game time of each side key's last press, whether each is held, and the steam timer.
@@ -41,6 +42,7 @@ private:
 	bool strafeHold[2] = {false, false}; // set by a double-tap strafe while the key stays down; blocks turning
 	float strafeClock = 0.0f;
 	int strafeSide = 0; // -1 left, +1 right
+	bool disabled = false; // set when the ship is destroyed; it no longer moves
 	float speed;
 	float velX;
 	float velY;
@@ -60,6 +62,7 @@ public:
 	void brakeRetro(float delta);
 	void updateRetroFlame();
 	void strafe(int side);
+	void disable() { disabled = true; }
 	bool launchSoundPending = false; // set by a spacebar launch; the fleet plays the sound and clears it
 	void update(float delta) override;
 	// Ship state for the fleet, relative to Earth's centre: position (px), velocity (px/s), and the unit nose direction.

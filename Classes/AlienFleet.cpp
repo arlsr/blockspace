@@ -399,6 +399,7 @@ void AlienFleet::shipDestroyed()
     _shipBurn = 0.0f;
     explodeAt(shipLocal(), 1.0f);
     _ship->setVisible(false);
+    static_cast<Ship *>(_ship)->disable();
 }
 
 void AlienFleet::update(float delta)
@@ -408,9 +409,9 @@ void AlienFleet::update(float delta)
     }
     // Spacebar boost sound: the ship raises a flag on launch and the fleet plays the clip.
     Ship *launchShip = static_cast<Ship *>(_ship);
-    if (launchShip->launchSoundPending) {
+    if (launchShip->launchSoundPending && !_shipDead) {
         launchShip->launchSoundPending = false;
-        AudioEngine::play2d("sfx/generated/boost_burn.ogg", false, 1.0f);
+        AudioEngine::play2d("sfx/generated/boost_burn.ogg", false, 0.5f);
     }
     if (_shipDead) {
         _deathT += delta;
