@@ -85,12 +85,17 @@ void Ship::onKeyPressed(cocos2d::EventKeyboard::KeyCode keyCode, cocos2d::Event*
 	}
 }
 
-// Sideways boost: lifts the sideways speed to 100 px/s in the tapped direction, keeping the nose speed. Cancels the launch jet.
+// Sideways boost: lifts the sideways speed to 100 px/s in the tapped direction, cancelling the nose speed. Cancels the launch jet.
 void Ship::strafe(int side)
 {
 	const float r = getRotation() * (float)M_PI / 180.0f;
 	const cocos2d::Vec2 right(cosf(r), -sinf(r));
 	const float lateral = velX * right.x + velY * right.y;
+	// Stop forward momentum: remove the velocity along the nose.
+	const cocos2d::Vec2 nose(sinf(r), cosf(r));
+	const float along = velX * nose.x + velY * nose.y;
+	velX -= nose.x * along;
+	velY -= nose.y * along;
 	if (lateral * side < 100.0f) {
 		const float dv = 100.0f * side - lateral;
 		velX += right.x * dv;
