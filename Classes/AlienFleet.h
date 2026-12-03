@@ -16,6 +16,7 @@ public:
     void update(float delta) override;
     // Keys: R locks the raider nearest dead ahead, then cycles the longest-unlocked; E steps to the next tracked raider; F fires a missile.
     void onKey(cocos2d::EventKeyboard::KeyCode key);
+    float zoomToSee() const; // zoom at which the nearest tracked raider reaches the screen edge, or 0 if none
 
 private:
     struct Alien {

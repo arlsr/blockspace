@@ -888,6 +888,33 @@ void AlienFleet::updateBurning(float delta)
     }
 }
 
+// Zoom at which the nearest tracked raider reaches the screen edge, or 0 when nothing is tracked.
+float AlienFleet::zoomToSee() const
+{
+    const Vec2 ship = shipLocal();
+    float bestDist = -1.0f;
+    Vec2 best;
+    for (const Alien &a : _aliens) {
+        if (std::find(_tracked.begin(), _tracked.end(), a.id) == _tracked.end()) {
+            continue;
+        }
+        const Vec2 d = a.pos - ship;
+        const float dist = d.length();
+        if (bestDist < 0.0f || dist < bestDist) {
+            bestDist = dist;
+            best = d;
+        }
+    }
+    if (bestDist < 0.0f) {
+        return 0.0f;
+    }
+    // The ship sits at the screen centre, so a raider fits when its offset times the zoom is within half the screen.
+    const Size vs = Director::getInstance()->getVisibleSize();
+    const float sx = fabsf(best.x) > 0.0f ? vs.width * 0.5f / fabsf(best.x) : 1e9f;
+    const float sy = fabsf(best.y) > 0.0f ? vs.height * 0.5f / fabsf(best.y) : 1e9f;
+    return fminf(sx, sy);
+}
+
 // Tracking brackets on every raider in range (amber), with the locked one in red. Missiles, blasts and sparks are drawn here too.
 void AlienFleet::drawEffects()
 {

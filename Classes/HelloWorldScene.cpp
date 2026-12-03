@@ -237,10 +237,12 @@ bool HelloWorld::init()
         buildStarfield(ls, 1.0f, Vec2::ZERO, origin, visibleSize);
     }
 
+    // The zoom the player last chose. Automatic zoom returns to it when no tracked raider needs more room.
+    auto userZoom = std::make_shared<float>(world->getScale());
     // Minus zooms out, plus zooms in. Scaling is about the screen centre, so the ship stays in place.
     Vec2 screenCentre(origin.x + visibleSize.width / 2, origin.y + visibleSize.height / 2);
     auto zoomListener = EventListenerKeyboard::create();
-    zoomListener->onKeyPressed = [world, ship, screenCentre, origin, visibleSize, farStars, midStars, nearStars, fleet](EventKeyboard::KeyCode key, Event*) {
+    zoomListener->onKeyPressed = [world, ship, screenCentre, origin, visibleSize, farStars, midStars, nearStars, fleet, userZoom](EventKeyboard::KeyCode key, Event*) {
         if (key == EventKeyboard::KeyCode::KEY_ESCAPE) {
             Director::getInstance()->end();
             return;
@@ -259,12 +261,37 @@ bool HelloWorld::init()
             s = 0.0001f;
         }
         world->setScale(s);
+        *userZoom = s;
         // The ship shrinks with zoom when zoomed out, but stops at half its default on-screen size.
         ship->setScale(s < 1.0f ? (s < 0.5f ? 0.5f / s : 1.0f) : 1.0f);
         world->setPosition(screenCentre * (1.0f - s));
         DrawNode* ls[3] = { farStars, midStars, nearStars };
         buildStarfield(ls, s, world->getPosition(), origin, visibleSize);
     };
+    // Auto zoom: while a tracked raider is off screen, zoom out gradually until the nearest one fits. It never zooms back in.
+    this->schedule([world, ship, screenCentre, origin, visibleSize, farStars, midStars, nearStars, fleet, userZoom](float dt) {
+        const float need = fleet->zoomToSee();
+        const float home = *userZoom;
+        // A raider that the chosen zoom cannot show pulls the view out to fit it. Otherwise the view eases back to the chosen zoom.
+        float s = world->getScale();
+        if (need > 0.0f && need < home) {
+            const float target = need * 0.85f;
+            if (s <= target) {
+                return;
+            }
+            s = fmaxf(target, s * expf(-0.8f * dt));
+        } else {
+            if (s >= home) {
+                return;
+            }
+            s = fminf(home, s * expf(0.8f * dt));
+        }
+        world->setScale(s);
+        ship->setScale(s < 1.0f ? (s < 0.5f ? 0.5f / s : 1.0f) : 1.0f);
+        world->setPosition(screenCentre * (1.0f - s));
+        DrawNode* ls[3] = { farStars, midStars, nearStars };
+        buildStarfield(ls, s, world->getPosition(), origin, visibleSize);
+    }, "autoZoom");
     _eventDispatcher->addEventListenerWithSceneGraphPriority(zoomListener, this);
     
     return true;
