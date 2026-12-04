@@ -29,6 +29,8 @@ private:
         int id = 0;               // unique per raider, so missiles can keep a fixed lock
         float burn = 0.0f;        // seconds left on fire; 0 when not burning
         float lastLocked = -1.0e9f; // game time of the last lock, so R can cycle the longest-ago target first
+        bool mothership = false;    // the carrier: it launches raiders and takes several missile hits
+        int hits = 0;               // missile hits the mothership has taken
     };
     struct Bolt {
         cocos2d::Vec2 pos;
@@ -122,6 +124,7 @@ private:
     std::vector<int> _tracked;   // ids of raiders in sensor range, nearest first
     int _lockId = 0;             // raider currently locked, 0 for none
     int _nextId = 1;
+    int _mothershipId = 0;       // id of the living mothership, 0 once it is destroyed
     float _shipBurn = 0.0f;      // seconds the player's ship stays on fire
     int _shieldHits = 0;         // hits taken since the shield last came up
     float _shieldDown = 0.0f;    // seconds until the shield returns, 0 while it is up

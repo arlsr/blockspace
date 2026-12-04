@@ -49,6 +49,9 @@ constexpr float kLaunchSkipSeconds = 1.0f; // silent lead-in of the launch woosh
 constexpr float kBoltMaxScreens = 1.0f;       // ship-aimed bolts that miss
 constexpr float kLandBoltMaxScreens = 2.0f;   // land-aimed bolts, twice the ship-bolt range
 constexpr size_t kMaxAliens = 20;             // no new raiders spawn once this many are alive
+constexpr int kMothershipHits = 5;            // missile hits that destroy the mothership
+constexpr float kMothershipRadius = 18.0f;    // px, missile hit reach for the mothership
+constexpr float kMothershipStandoff = 3.0f;   // screens the mothership holds from the ship
 }
 
 AlienFleet* AlienFleet::create(Node* planet, Node* ship, float screenHeight)
@@ -119,17 +122,18 @@ bool AlienFleet::initFleet(Node* planet, Node* ship, float screenHeight)
     // Raiders appear at the player's start point, nine screens out, and dive toward it.
     _countryHit.assign(_countryKeys.size(), false);
     _spawnBase = shipLocal();
-    for (int i = 0; i < 3; i++) {
-        Alien a;
-        Vec2 offset((i - 1) * 0.4f * _screenH, (9.0f + 1.5f * i) * _screenH);
-        a.pos = shipLocal() + offset;
-        a.vel = Vec2(0.0f, -150.0f);
-        a.fireTimer = 1.5f + 0.5f * i;
-        a.phase = i * 2.1f;
-        a.combat = false;
-        a.id = _nextId++;
-        _aliens.push_back(a);
-    }
+    // The mothership arrives nine screens out and carries every raider.
+    Alien m;
+    m.pos = shipLocal() + Vec2(0.0f, 9.0f * _screenH);
+    m.vel = Vec2::ZERO;
+    m.fireTimer = 0.0f;
+    m.phase = 0.0f;
+    m.combat = false;
+    m.id = _nextId++;
+    m.mothership = true;
+    m.hits = 0;
+    _aliens.push_back(m);
+    _mothershipId = m.id;
     scheduleUpdate();
     return true;
 }
@@ -437,20 +441,21 @@ void AlienFleet::update(float delta)
     }
     const Vec2 ship = shipLocal();
 
-    // A new raider appears every 5 s above the player's start point, nine screens out.
-    _spawnTimer -= delta;
-    if (_spawnTimer <= 0.0f && _aliens.size() < kMaxAliens) {
-        _spawnTimer += 5.0f;
-        std::uniform_real_distribution<float> side(-0.4f, 0.4f);
-        std::uniform_real_distribution<float> phase(0.0f, 6.28f);
-        Alien a;
-        a.pos = _spawnBase + Vec2(side(_rng) * _screenH, 9.0f * _screenH);
-        a.vel = Vec2(0.0f, -150.0f);
-        a.fireTimer = 1.5f;
-        a.phase = phase(_rng);
-        a.combat = false;
-        a.id = _nextId++;
-        _aliens.push_back(a);
+    // While the mothership lives, it launches a raider every 5 s toward the ship. Once destroyed, nothing spawns.
+    if (_mothershipId != 0) {
+        _spawnTimer -= delta;
+        const int mi = indexOfAlien(_mothershipId);
+        if (_spawnTimer <= 0.0f && mi >= 0 && _aliens.size() < kMaxAliens) {
+            _spawnTimer += 5.0f;
+            Alien a;
+            a.pos = _aliens[mi].pos;
+            a.vel = (ship - a.pos).getNormalized() * 150.0f;
+            a.fireTimer = 1.5f;
+            a.phase = 0.0f;
+            a.combat = false;
+            a.id = _nextId++;
+            _aliens.push_back(a);
+        }
     }
 
     for (Alien &a : _aliens) {
@@ -509,6 +514,16 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
 {
     const float R = (float)Ship::PLANET_RADIUS;
     const float dShip = a.pos.distance(ship);
+    if (a.mothership) {
+        // The carrier closes to its standoff distance from the ship, then holds there and drifts slowly. It never fires.
+        const float standoff = kMothershipStandoff * _screenH;
+        const Vec2 toShip = (ship - a.pos).getNormalized();
+        const Vec2 tangent(-toShip.y, toShip.x);
+        const float closing = fminf(fmaxf((dShip - standoff) * 0.1f, -60.0f), 60.0f);
+        a.vel = toShip * closing + tangent * 15.0f;
+        a.pos += a.vel * delta;
+        return;
+    }
     a.combat = dShip < _screenH;
     std::uniform_real_distribution<float> jitter(0.0f, 1.0f);
     Vec2 vel;
@@ -776,13 +791,23 @@ void AlienFleet::updateMissiles(float delta)
         // Collisions: any raider, the planet's surface, or burn-out.
         int hit = -1;
         for (size_t j = 0; j < _aliens.size(); j++) {
-            if (_aliens[j].pos.distance(m.pos) < kMissileHitRadius) {
+            const float reach = _aliens[j].mothership ? kMothershipRadius : kMissileHitRadius;
+            if (_aliens[j].pos.distance(m.pos) < reach) {
                 hit = (int)j;
                 break;
             }
         }
         bool gone = false;
-        if (hit >= 0) {
+        if (hit >= 0 && _aliens[hit].mothership) {
+            // The mothership takes a hit and stays until its last one. Its destruction ends the spawning.
+            explodeAt(m.pos, 1.0f);
+            gone = true;
+            if (++_aliens[hit].hits >= kMothershipHits) {
+                explodeAt(_aliens[hit].pos, 2.0f);
+                _mothershipId = 0;
+                _aliens.erase(_aliens.begin() + hit);
+            }
+        } else if (hit >= 0) {
             explodeAt(m.pos, 1.0f);
             _aliens.erase(_aliens.begin() + hit);
             gone = true;
@@ -811,7 +836,7 @@ void AlienFleet::updateMissiles(float delta)
         }
         const float reach = b.maxR * 0.9f;
         for (Alien &a : _aliens) {
-            if (a.burn <= 0.0f && a.pos.distance(b.pos) <= reach) {
+            if (!a.mothership && a.burn <= 0.0f && a.pos.distance(b.pos) <= reach) {
                 a.burn = kAlienBurnTime;
             }
         }
@@ -1001,6 +1026,29 @@ void AlienFleet::drawFleet()
     const int n = 16;
     for (const Alien &a : _aliens) {
         const Vec2 c = a.pos;
+        if (a.mothership) {
+            // A long dark carrier with a glowing bridge, and a row of five pips that go dark with each hit.
+            const int hullCount = 24;
+            Vec2 hullPts[hullCount];
+            for (int i = 0; i < hullCount; i++) {
+                const float ang = (float)i / hullCount * 2.0f * (float)M_PI;
+                hullPts[i] = c + Vec2(cosf(ang) * 22.0f, sinf(ang) * 6.0f);
+            }
+            _fx->drawSolidPoly(hullPts, hullCount, Color4F(0.3f, 0.32f, 0.36f, 1.0f));
+            const int bridgeCount = 12;
+            Vec2 bridge[bridgeCount];
+            for (int i = 0; i < bridgeCount; i++) {
+                const float ang = (float)i / bridgeCount * 2.0f * (float)M_PI;
+                bridge[i] = c + Vec2(cosf(ang) * 6.0f, 2.0f + sinf(ang) * 3.0f);
+            }
+            _fx->drawSolidPoly(bridge, bridgeCount, Color4F(0.5f, 0.95f, 0.6f, 0.85f));
+            for (int k = 0; k < kMothershipHits; k++) {
+                const bool intact = k < kMothershipHits - a.hits;
+                const Color4F pip = intact ? Color4F(0.4f, 1.0f, 0.4f, 1.0f) : Color4F(0.5f, 0.1f, 0.1f, 1.0f);
+                _fx->drawDot(c + Vec2(-8.0f + 4.0f * k, -4.0f), 1.2f, pip);
+            }
+            continue;
+        }
         const Color4F hull = a.combat ? Color4F(0.75f, 0.3f, 0.3f, 1.0f) : Color4F(0.55f, 0.6f, 0.65f, 1.0f);
         Vec2 disc[n], dome[n];
         for (int i = 0; i < n; i++) {
