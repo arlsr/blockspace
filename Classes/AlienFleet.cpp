@@ -51,7 +51,7 @@ constexpr float kLandBoltMaxScreens = 2.0f;   // land-aimed bolts, twice the shi
 constexpr size_t kMaxAliens = 20;             // no new raiders spawn once this many are alive
 constexpr int kMothershipHits = 5;            // missile hits that destroy the mothership
 constexpr float kMothershipRadius = 18.0f;    // px, missile hit reach for the mothership
-constexpr float kMothershipStandoff = 3.0f;   // screens the mothership holds from the ship
+constexpr float kMothershipStandoff = 0.8f;   // screens the mothership holds from the ship, inside bolt range
 }
 
 AlienFleet* AlienFleet::create(Node* planet, Node* ship, float screenHeight)
@@ -515,13 +515,20 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
     const float R = (float)Ship::PLANET_RADIUS;
     const float dShip = a.pos.distance(ship);
     if (a.mothership) {
-        // The carrier closes to its standoff distance from the ship, then holds there and drifts slowly. It never fires.
+        // The carrier closes to its standoff distance from the ship, then holds there and drifts slowly.
         const float standoff = kMothershipStandoff * _screenH;
         const Vec2 toShip = (ship - a.pos).getNormalized();
         const Vec2 tangent(-toShip.y, toShip.x);
         const float closing = fminf(fmaxf((dShip - standoff) * 0.1f, -60.0f), 60.0f);
         a.vel = toShip * closing + tangent * 15.0f;
         a.pos += a.vel * delta;
+        // Fires at the ship every 1.2 to 2.0 s, but only while it is within one screen, where the bolts can reach.
+        a.fireTimer -= delta;
+        if (a.fireTimer <= 0.0f && dShip < _screenH) {
+            fireAt(a.pos, ship, true);
+            std::uniform_real_distribution<float> jitter(0.0f, 1.0f);
+            a.fireTimer = 1.2f + 0.8f * jitter(_rng);
+        }
         return;
     }
     a.combat = dShip < _screenH;
