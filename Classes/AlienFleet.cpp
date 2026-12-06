@@ -206,6 +206,7 @@ void AlienFleet::fireAt(const Vec2& from, const Vec2& to, bool aimedAtShip)
     b.target = to;
     b.travelled = 0.0f;
     b.aimedAtShip = aimedAtShip;
+    b.intercept = false;
     _bolts.push_back(b);
     // Only bolts fired within one screen of the ship are audible.
     if (from.distance(shipLocal()) < _screenH) {
@@ -462,6 +463,12 @@ void AlienFleet::update(float delta)
         updateAlien(a, delta, ship);
     }
 
+    // Flying into the mothership destroys the ship outright, whether or not the shield is up.
+    const int carrier = indexOfAlien(_mothershipId);
+    if (_mothershipId != 0 && carrier >= 0 && !_shipDead && _aliens[carrier].pos.distance(ship) < 22.0f) {
+        shipDestroyed();
+    }
+
     // Bolts fly straight over Earth. Only the player's hull, a land-aimed target, or max range ends them.
     for (size_t i = 0; i < _bolts.size();) {
         Bolt &b = _bolts[i];
@@ -470,7 +477,21 @@ void AlienFleet::update(float delta)
         b.pos += b.vel * delta;
         const float maxRange = (b.aimedAtShip ? kBoltMaxScreens : kLandBoltMaxScreens) * _screenH;
         bool gone = false;
-        if (b.pos.distance(ship) < 6.0f) {
+        if (b.intercept) {
+            // Point defence: the first missile it reaches is destroyed. The bolt never reaches the ship or the land.
+            for (size_t j = 0; j < _missiles.size(); j++) {
+                if (_missiles[j].pos.distance(b.pos) < 9.0f) {
+                    explodeAt(_missiles[j].pos, 0.4f);
+                    _missiles[j] = _missiles.back();
+                    _missiles.pop_back();
+                    gone = true;
+                    break;
+                }
+            }
+            if (!gone && b.travelled >= maxRange) {
+                gone = true;
+            }
+        } else if (b.pos.distance(ship) < 6.0f) {
             gone = true; // hit the player's ship, no mark
             shipHit();
         } else if (!b.aimedAtShip && (b.pos.distance(b.target) < 4.0f || (b.target - prev).dot(b.target - b.pos) <= 0.0f)) {
@@ -522,12 +543,36 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
         const float closing = fminf(fmaxf((dShip - standoff) * 0.1f, -60.0f), 60.0f);
         a.vel = toShip * closing + tangent * 15.0f;
         a.pos += a.vel * delta;
-        // Fires at the ship every 1.2 to 2.0 s, but only while it is within one screen, where the bolts can reach.
+        // Two cannons fire a volley every 0.4 to 0.6 s. A missile within one screen takes priority over the ship.
         a.fireTimer -= delta;
-        if (a.fireTimer <= 0.0f && dShip < _screenH) {
-            fireAt(a.pos, ship, true);
+        if (a.fireTimer <= 0.0f) {
+            int pdTarget = -1;
+            float best = _screenH;
+            for (size_t j = 0; j < _missiles.size(); j++) {
+                const float d = _missiles[j].pos.distance(a.pos);
+                if (d < best) {
+                    best = d;
+                    pdTarget = (int)j;
+                }
+            }
             std::uniform_real_distribution<float> jitter(0.0f, 1.0f);
-            a.fireTimer = 1.2f + 0.8f * jitter(_rng);
+            if (pdTarget >= 0) {
+                // Point defence: the bolts lead the missile, and a bolt that reaches it destroys it.
+                const Missile &mt = _missiles[pdTarget];
+                const Vec2 aim = mt.pos + mt.vel * (best / 520.0f);
+                const Vec2 dir = (aim - a.pos).getNormalized();
+                const Vec2 perp(-dir.y, dir.x);
+                fireAt(a.pos + perp * 8.0f, aim, true);
+                _bolts.back().intercept = true;
+                fireAt(a.pos - perp * 8.0f, aim, true);
+                _bolts.back().intercept = true;
+            } else if (dShip < _screenH) {
+                const Vec2 dir = (ship - a.pos).getNormalized();
+                const Vec2 perp(-dir.y, dir.x);
+                fireAt(a.pos + perp * 8.0f, ship, true);
+                fireAt(a.pos - perp * 8.0f, ship, true);
+            }
+            a.fireTimer = 0.4f + 0.2f * jitter(_rng);
         }
         return;
     }

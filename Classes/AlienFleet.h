@@ -38,6 +38,7 @@ private:
         cocos2d::Vec2 target;   // chosen land point for land-aimed bolts
         float travelled;        // pixels flown so far
         bool aimedAtShip;
+        bool intercept;         // point-defence bolt: destroys the first missile it reaches
     };
     struct Puff {
         cocos2d::Vec2 pos;
