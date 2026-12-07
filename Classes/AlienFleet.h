@@ -77,6 +77,21 @@ private:
         float maxR;
         bool fresh; // true only on the frame it appears; only things present then are affected
     };
+    struct Confetti {
+        cocos2d::Vec2 pos;
+        cocos2d::Vec2 vel;
+        float rot;
+        float spin;
+        cocos2d::Color4F col;
+    };
+    struct Firework {
+        cocos2d::Vec2 pos;
+        float age;
+        float life;
+        float maxR;
+        cocos2d::Color4F col;
+        std::vector<cocos2d::Vec2> dirs;
+    };
 
     cocos2d::Vec2 shipLocal() const;
     void shipHit();
@@ -100,6 +115,8 @@ private:
     void setLock(int id);
     void cycleRaiderLock();
     int frontmostTracked() const;
+    void startVictory();
+    void updateVictory(float delta);
 
     cocos2d::Node* _planet = nullptr;
     cocos2d::Node* _ship = nullptr;
@@ -132,6 +149,13 @@ private:
     bool _shipDead = false;      // the ship has exploded and the game is ending
     float _deathT = 0.0f;        // seconds since the ship exploded
     float _clock = 0.0f;         // game time in seconds, used to order locks
+    bool _victory = false;       // the celebration is on screen
+    bool _victoryShown = false;  // the celebration has played once, so it never repeats
+    float _victoryT = 0.0f;      // seconds since victory
+    float _nextBurst = 0.0f;     // seconds until the next firework
+    cocos2d::DrawNode* _celebFx = nullptr;
+    std::vector<Confetti> _confetti;
+    std::vector<Firework> _fireworks;
     std::vector<Chunk> _chunks;
     std::vector<Fireball> _fireballs;
     float _spawnTimer = 5.0f;              // seconds until the next raider appears

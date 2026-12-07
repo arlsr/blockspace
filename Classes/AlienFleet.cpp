@@ -442,6 +442,13 @@ void AlienFleet::update(float delta)
     }
     const Vec2 ship = shipLocal();
 
+    // Victory: the mothership and every raider are gone. The celebration runs alongside play for 5 s.
+    if (_victory) {
+        updateVictory(delta);
+    } else if (!_victoryShown && _mothershipId == 0 && _aliens.empty() && !_shipDead) {
+        startVictory();
+    }
+
     // While the mothership lives, it launches a raider every 5 s toward the ship. Once destroyed, nothing spawns.
     if (_mothershipId != 0) {
         _spawnTimer -= delta;
@@ -917,6 +924,102 @@ void AlienFleet::updateMissiles(float delta)
         } else {
             ++i;
         }
+    }
+}
+
+// Victory: the screen fills with fireworks and falling confetti, and the words Earth Saved appear over them.
+void AlienFleet::startVictory()
+{
+    _victory = true;
+    _victoryShown = true;
+    _victoryT = 0.0f;
+    _nextBurst = 0.0f;
+    _celebFx = DrawNode::create();
+    Director::getInstance()->getRunningScene()->addChild(_celebFx, 998);
+    auto label = Label::createWithSystemFont("Earth Saved", "Arial", 72);
+    label->setPosition(Director::getInstance()->getVisibleOrigin() + Director::getInstance()->getVisibleSize() * 0.5f);
+    label->setColor(Color3B(255, 215, 0));
+    _celebFx->addChild(label, 1);
+}
+
+void AlienFleet::updateVictory(float delta)
+{
+    _victoryT += delta;
+    if (_victoryT >= 5.0f) {
+        // The message and its effects clear after five seconds. Play carries on.
+        _victory = false;
+        _celebFx->removeFromParent();
+        _celebFx = nullptr;
+        _fireworks.clear();
+        _confetti.clear();
+        return;
+    }
+    const Vec2 origin = Director::getInstance()->getVisibleOrigin();
+    const Size vs = Director::getInstance()->getVisibleSize();
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    _celebFx->clear();
+
+    // A firework bursts every 0.6 to 1.2 s in the upper part of the screen.
+    _nextBurst -= delta;
+    if (_nextBurst <= 0.0f) {
+        _nextBurst = 0.6f + 0.6f * unit(_rng);
+        Firework f;
+        f.pos = origin + Vec2(vs.width * (0.1f + 0.8f * unit(_rng)), vs.height * (0.5f + 0.4f * unit(_rng)));
+        f.age = 0.0f;
+        f.life = 1.2f + 0.6f * unit(_rng);
+        f.maxR = 80.0f + 80.0f * unit(_rng);
+        f.col = Color4F(0.5f + 0.5f * unit(_rng), 0.5f + 0.5f * unit(_rng), 0.5f + 0.5f * unit(_rng), 1.0f);
+        for (int i = 0; i < 24; i++) {
+            const float a = 6.2832f * i / 24.0f;
+            f.dirs.push_back(Vec2(cosf(a), sinf(a)));
+        }
+        _fireworks.push_back(f);
+    }
+    // Each burst is a ring of rays that flies outward and fades.
+    for (size_t i = 0; i < _fireworks.size();) {
+        Firework &f = _fireworks[i];
+        f.age += delta;
+        if (f.age >= f.life) {
+            _fireworks[i] = _fireworks.back();
+            _fireworks.pop_back();
+            continue;
+        }
+        const float k = f.age / f.life;
+        for (const Vec2 &d : f.dirs) {
+            _celebFx->drawSegment(f.pos + d * (f.maxR * std::max(0.0f, k - 0.2f)), f.pos + d * (f.maxR * k), 2.0f, Color4F(f.col.r, f.col.g, f.col.b, 1.0f - k));
+        }
+        ++i;
+    }
+
+    // Confetti falls from the top while the message is up, swaying as it drops.
+    if (_victoryT < 5.0f) {
+        for (int i = 0; i < 2; i++) {
+            Confetti c;
+            c.pos = Vec2(origin.x + vs.width * unit(_rng), origin.y + vs.height + 10.0f);
+            c.vel = Vec2(0.0f, -(120.0f + 120.0f * unit(_rng)));
+            c.rot = unit(_rng) * 6.2832f;
+            c.spin = (unit(_rng) - 0.5f) * 8.0f;
+            c.col = Color4F(0.5f + 0.5f * unit(_rng), 0.5f + 0.5f * unit(_rng), 0.5f + 0.5f * unit(_rng), 1.0f);
+            _confetti.push_back(c);
+        }
+    }
+    const Vec2 corners[4] = {Vec2(-4.0f, -2.5f), Vec2(4.0f, -2.5f), Vec2(4.0f, 2.5f), Vec2(-4.0f, 2.5f)};
+    for (size_t i = 0; i < _confetti.size();) {
+        Confetti &c = _confetti[i];
+        c.pos.y += c.vel.y * delta;
+        c.pos.x += sinf(_victoryT * 4.0f + c.spin) * 30.0f * delta;
+        c.rot += c.spin * delta;
+        if (c.pos.y < origin.y - 10.0f) {
+            _confetti[i] = _confetti.back();
+            _confetti.pop_back();
+            continue;
+        }
+        Vec2 pts[4];
+        for (int k = 0; k < 4; k++) {
+            pts[k] = c.pos + corners[k].rotateByAngle(Vec2::ZERO, c.rot);
+        }
+        _celebFx->drawSolidPoly(pts, 4, c.col);
+        ++i;
     }
 }
 
