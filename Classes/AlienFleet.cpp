@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 
 namespace {
 const float kTrackScreens = 2.0f;          // sensor range for tracking raiders, in screens
@@ -50,6 +51,8 @@ constexpr float kBoltMaxScreens = 1.0f;       // ship-aimed bolts that miss
 constexpr float kLandBoltMaxScreens = 2.0f;   // land-aimed bolts, twice the ship-bolt range
 constexpr size_t kMaxAliens = 20;             // no new raiders spawn once this many are alive
 constexpr int kMothershipHits = 5;            // missile hits that destroy the mothership
+constexpr int kRaider = 0, kScout = 1, kBomber = 2; // raider kinds
+constexpr float kShieldFlashTime = 0.45f;     // seconds the shield ripple lasts
 constexpr float kMothershipRadius = 18.0f;    // px, missile hit reach for the mothership
 constexpr float kMothershipStandoff = 0.8f;   // screens the mothership holds from the ship, inside bolt range
 }
@@ -78,6 +81,12 @@ bool AlienFleet::initFleet(Node* planet, Node* ship, float screenHeight)
     AudioEngine::preload("sfx/freesound/missile_launch_woosh.mp3");
     AudioEngine::preload("sfx/kenney/alien_pew.ogg");
     AudioEngine::preload("sfx/kenney/missile_explosion.ogg");
+    for (const char *f : {"shield_hit", "shield_down", "shield_up", "lock_beep", "lock_beep_high", "mothership_alarm", "victory_fanfare"}) {
+        AudioEngine::preload(std::string("sfx/generated/") + f + ".ogg");
+    }
+    // The night side is a dark overlay on Earth, redrawn when the Sun's direction changes.
+    _night = DrawNode::create();
+    _planet->addChild(_night, 1);
 
     _scorch = DrawNode::create();
     addChild(_scorch, 0);
@@ -144,6 +153,14 @@ Vec2 AlienFleet::shipLocal() const
     return _ship->getPosition() - _planet->getPosition();
 }
 
+// Sound volume for an event at p: full near the ship, a fifth at one screen, and silent beyond about three screens.
+float AlienFleet::volumeAt(const Vec2 &p, float base) const
+{
+    const float d = p.distance(shipLocal()) / (0.5f * _screenH);
+    const float v = base / (1.0f + d * d);
+    return v < 0.02f ? 0.0f : v;
+}
+
 // Picks a random land point on the attacker's side of Earth that has no scorch mark nearby.
 bool AlienFleet::pickLandTarget(const Vec2& from, Vec2& out, float maxDist)
 {
@@ -208,9 +225,10 @@ void AlienFleet::fireAt(const Vec2& from, const Vec2& to, bool aimedAtShip)
     b.aimedAtShip = aimedAtShip;
     b.intercept = false;
     _bolts.push_back(b);
-    // Only bolts fired within one screen of the ship are audible.
-    if (from.distance(shipLocal()) < _screenH) {
-        AudioEngine::play2d("sfx/kenney/alien_pew.ogg", false, 0.5f);
+    // Bolts get quieter with distance from the ship and are silent when far away.
+    const float vol = volumeAt(from, 0.5f);
+    if (vol > 0.0f) {
+        AudioEngine::play2d("sfx/kenney/alien_pew.ogg", false, vol);
     }
 }
 
@@ -373,7 +391,7 @@ void AlienFleet::updateDoom(float delta)
 }
 
 // The ship takes one hit: the shield absorbs it, or if it is already down the ship explodes and the game ends.
-void AlienFleet::shipHit()
+void AlienFleet::shipHit(const Vec2 &from)
 {
     if (_gameOver || _shipDead) {
         return;
@@ -387,9 +405,16 @@ void AlienFleet::shipHit()
         }
         return;
     }
+    // The shield ripples on the side the hit came from.
+    const Vec2 dir = from - shipLocal();
+    _shieldFlashDir = dir.lengthSquared() > 0.0f ? dir.getNormalized() : Vec2(0.0f, 1.0f);
+    _shieldFlash = kShieldFlashTime;
     if (++_shieldHits >= kShieldHits) {
         _shieldDown = kShieldDownTime;
         _shieldHits = 0;
+        AudioEngine::play2d("sfx/generated/shield_down.ogg", false, 0.7f);
+    } else {
+        AudioEngine::play2d("sfx/generated/shield_hit.ogg", false, 0.6f);
     }
 }
 
@@ -434,9 +459,17 @@ void AlienFleet::update(float delta)
         _shieldDown = std::max(0.0f, _shieldDown - delta);
         if (_shieldDown <= 0.0f) {
             _shipBurn = 0.0f; // the shield came back in time, so the fire goes out
+            if (!_shipDead) {
+                AudioEngine::play2d("sfx/generated/shield_up.ogg", false, 0.6f);
+            }
         }
     }
+    _shieldFlash = std::max(0.0f, _shieldFlash - delta);
+    drawNightSide();
     if (_doomStarted) {
+        if (_hudFx) {
+            _hudFx->clear();
+        }
         updateDoom(delta);
         return;
     }
@@ -455,9 +488,14 @@ void AlienFleet::update(float delta)
         const int mi = indexOfAlien(_mothershipId);
         if (_spawnTimer <= 0.0f && mi >= 0 && _aliens.size() < kMaxAliens) {
             _spawnTimer += 5.0f;
+            // Half are standard raiders, three in ten are scouts and one in five is a bomber.
+            std::uniform_real_distribution<float> roll(0.0f, 1.0f);
+            const float r = roll(_rng);
             Alien a;
+            a.kind = r < 0.5f ? kRaider : (r < 0.8f ? kScout : kBomber);
+            const float launch = a.kind == kScout ? 250.0f : (a.kind == kBomber ? 80.0f : 150.0f);
             a.pos = _aliens[mi].pos;
-            a.vel = (ship - a.pos).getNormalized() * 150.0f;
+            a.vel = (ship - a.pos).getNormalized() * launch;
             a.fireTimer = 1.5f;
             a.phase = 0.0f;
             a.combat = false;
@@ -474,6 +512,16 @@ void AlienFleet::update(float delta)
     const int carrier = indexOfAlien(_mothershipId);
     if (_mothershipId != 0 && carrier >= 0 && !_shipDead && _aliens[carrier].pos.distance(ship) < 22.0f) {
         shipDestroyed();
+    }
+    // The alarm sounds when the mothership first comes within one screen, and re-arms once it is beyond two.
+    if (_mothershipId != 0 && carrier >= 0 && !_shipDead) {
+        const float dm = _aliens[carrier].pos.distance(ship);
+        if (_alarmArmed && dm < _screenH) {
+            _alarmArmed = false;
+            AudioEngine::play2d("sfx/generated/mothership_alarm.ogg", false, 0.6f);
+        } else if (dm > 2.0f * _screenH) {
+            _alarmArmed = true;
+        }
     }
 
     // Bolts fly straight over Earth. Only the player's hull, a land-aimed target, or max range ends them.
@@ -500,7 +548,7 @@ void AlienFleet::update(float delta)
             }
         } else if (b.pos.distance(ship) < 6.0f) {
             gone = true; // hit the player's ship, no mark
-            shipHit();
+            shipHit(b.pos - b.vel);
         } else if (!b.aimedAtShip && (b.pos.distance(b.target) < 4.0f || (b.target - prev).dot(b.target - b.pos) <= 0.0f)) {
             impactAt(b.target);
             gone = true;
@@ -536,6 +584,130 @@ void AlienFleet::update(float delta)
         _fx->drawSolidCircle(s.pos, 2.0f + 3.0f * age, 0.0f, 16, Color4F(1.0f, 1.0f, 1.0f, 0.8f * s.life / 2.0f));
     }
     drawEffects();
+    drawArrows();
+    updateLockLabel();
+}
+
+// Earth's night side: dark layers over the half facing away from the Sun, softening toward the day-night line.
+void AlienFleet::drawNightSide()
+{
+    const Vec2 toSun = static_cast<Ship *>(_ship)->sunPosition() - _planet->getPosition();
+    const float ang = atan2f(toSun.y, toSun.x);
+    // Earth's orbit turns the Sun's direction slowly, so the shading is redrawn only after a visible change.
+    if (fabsf(ang - _nightAngle) < 0.002f) {
+        return;
+    }
+    _nightAngle = ang;
+    _night->clear();
+    const float R = (float)Ship::PLANET_RADIUS;
+    const float anti = ang + (float)M_PI;
+    const int seg = 64;
+    for (int k = 0; k < 8; k++) {
+        // Each layer covers the disc beyond a chord set further into the night, so the darkness builds gradually.
+        const float depth = -0.15f + 0.07f * k;
+        const float half = acosf(std::max(-1.0f, std::min(1.0f, depth)));
+        Vec2 pts[seg + 1];
+        for (int i = 0; i <= seg; i++) {
+            const float a = anti - half + 2.0f * half * i / seg;
+            pts[i] = Vec2(cosf(a), sinf(a)) * R;
+        }
+        _night->drawSolidPoly(pts, seg + 1, Color4F(0.0f, 0.02f, 0.06f, 0.12f));
+    }
+}
+
+// Screen-edge arrows for off-screen tracked raiders. Drawn unscaled over the world.
+void AlienFleet::drawArrows()
+{
+    if (!_hudFx) {
+        _hudFx = DrawNode::create();
+        Director::getInstance()->getRunningScene()->addChild(_hudFx, 900);
+    }
+    _hudFx->clear();
+    if (_shipDead) {
+        return;
+    }
+    const Vec2 origin = Director::getInstance()->getVisibleOrigin();
+    const Size vs = Director::getInstance()->getVisibleSize();
+    const Vec2 centre = origin + Vec2(vs.width, vs.height) * 0.5f;
+    const float margin = 18.0f;
+    for (const Alien &a : _aliens) {
+        const bool tracked = std::find(_tracked.begin(), _tracked.end(), a.id) != _tracked.end();
+        if (!tracked || a.mothership) {
+            continue; // the mothership gets no arrow
+        }
+        const Vec2 p = convertToWorldSpace(a.pos);
+        if (p.x >= origin.x && p.x <= origin.x + vs.width && p.y >= origin.y && p.y <= origin.y + vs.height) {
+            continue;
+        }
+        // The arrow sits where the line from the screen centre to the target crosses the edge, pulled in by the margin.
+        const Vec2 d = p - centre;
+        const float hx = vs.width * 0.5f - margin, hy = vs.height * 0.5f - margin;
+        const float t = std::min(fabsf(d.x) > 0.0f ? hx / fabsf(d.x) : 1e9f, fabsf(d.y) > 0.0f ? hy / fabsf(d.y) : 1e9f);
+        const Vec2 tip = centre + d * t;
+        const Vec2 f = d.getNormalized();
+        const Vec2 s(-f.y, f.x);
+        const float size = 7.0f;
+        // The locked target is red, other tracked raiders amber.
+        const Color4F col = a.id == _lockId ? Color4F(1.0f, 0.2f, 0.2f, 1.0f) : Color4F(1.0f, 0.75f, 0.2f, 0.9f);
+        Vec2 tri[3] = {tip, tip - f * size * 1.6f + s * size, tip - f * size * 1.6f - s * size};
+        _hudFx->drawSolidPoly(tri, 3, col);
+    }
+}
+
+// The lock tab on top of the console: the locked target's type and its distance in kilometres.
+void AlienFleet::updateLockLabel()
+{
+    if (!_lockLabel || !_lockTab) {
+        return;
+    }
+    _lockTab->clear();
+    const int idx = _lockId != 0 ? indexOfAlien(_lockId) : -1;
+    if (idx < 0 || _shipDead) {
+        // Nothing locked, so the tab disappears.
+        _lockLabel->setVisible(false);
+        _lockShownId = 0;
+        return;
+    }
+    const Alien &a = _aliens[idx];
+    if (a.id != _lockShownId) {
+        _lockShownId = a.id;
+        _lockSince = _clock;
+    }
+    const char *type = a.mothership ? "MOTHERSHIP" : (a.kind == kScout ? "SCOUT" : (a.kind == kBomber ? "BOMBER" : "RAIDER"));
+    const int km = (int)lroundf(a.pos.distance(shipLocal()) * 6.706f); // 1 px is 6,706 m
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%s  %d KM", type, km);
+    _lockLabel->setString(buf);
+    _lockLabel->setVisible(true);
+
+    // The tab sizes itself to the text. A fresh lock snaps open from the centre with a bright edge.
+    const float age = _clock - _lockSince;
+    const float open = std::min(1.0f, age / 0.18f);
+    const float fresh = std::max(0.0f, 1.0f - age / 0.4f);
+    const float hw = (_lockLabel->getContentSize().width * 0.5f + 16.0f) * (0.3f + 0.7f * open);
+    _lockLabel->setOpacity(static_cast<uint8_t>(255.0f * open));
+    const float pulse = 0.65f + 0.25f * sinf(_clock * 6.0f);
+    const Color4F edge(1.0f, 0.3f + 0.6f * fresh, 0.25f + 0.6f * fresh, std::min(1.0f, pulse + fresh));
+    // A trapezoid sitting on the console bar, wider at its base.
+    Vec2 tab[4] = {Vec2(-hw - 6.0f, -8.0f), Vec2(hw + 6.0f, -8.0f), Vec2(hw, 8.0f), Vec2(-hw, 8.0f)};
+    _lockTab->drawPolygon(tab, 4, Color4F(0.14f, 0.02f, 0.03f, 0.82f), 1.0f, edge);
+    // A faint scan line sweeps across the tab.
+    const float sx = -hw + fmodf(age * 60.0f, 2.0f * hw);
+    _lockTab->drawSegment(Vec2(sx, -6.0f), Vec2(sx, 6.0f), 0.5f, Color4F(1.0f, 0.4f, 0.3f, 0.25f));
+    if (open < 1.0f) {
+        return;
+    }
+    // A spinning diamond reticle at the left end of the tab.
+    const Vec2 rc(-hw + 8.0f, 0.0f);
+    const float spin = _clock * 3.0f;
+    Vec2 rp[4];
+    for (int i = 0; i < 4; i++) {
+        rp[i] = rc + Vec2(cosf(spin + i * 1.5708f), sinf(spin + i * 1.5708f)) * 3.5f;
+    }
+    for (int i = 0; i < 4; i++) {
+        _lockTab->drawSegment(rp[i], rp[(i + 1) % 4], 0.6f, edge);
+    }
+    _lockTab->drawDot(rc, 1.0f, Color4F(1.0f, 0.5f, 0.4f, 1.0f));
 }
 
 void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
@@ -583,22 +755,27 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
         }
         return;
     }
-    a.combat = dShip < _screenH;
+    // Scouts hunt the ship from three screens away. Bombers never attack it and only bomb land.
+    const float huntRange = a.kind == kScout ? 3.0f * _screenH : _screenH;
+    a.combat = a.kind != kBomber && dShip < huntRange;
     std::uniform_real_distribution<float> jitter(0.0f, 1.0f);
     Vec2 vel;
     if (a.combat) {
-        // Close to a standoff distance of 0.6 screens, then circle the ship while firing at it.
-        const float standoff = 0.6f * _screenH;
+        // Close to a standoff distance, then circle the ship while firing at it. Scouts close in tighter and fly faster.
+        const bool scout = a.kind == kScout;
+        const float standoff = (scout ? 0.4f : 0.6f) * _screenH;
+        const float maxSpeed = scout ? 320.0f : 200.0f;
         const Vec2 toShip = (ship - a.pos).getNormalized();
         const Vec2 tangent(-toShip.y, toShip.x);
-        vel = toShip * ((dShip - standoff) * 0.8f) + tangent * 90.0f;
-        if (vel.length() > 200.0f) {
-            vel = vel.getNormalized() * 200.0f;
+        vel = toShip * ((dShip - standoff) * 0.8f) + tangent * (scout ? 160.0f : 90.0f);
+        if (vel.length() > maxSpeed) {
+            vel = vel.getNormalized() * maxSpeed;
         }
         a.fireTimer -= delta;
-        if (a.fireTimer <= 0.0f) {
+        // Bolts reach one screen, so a scout holds fire until it is that close. Scouts fire less often than standard raiders.
+        if (a.fireTimer <= 0.0f && dShip < _screenH) {
             fireAt(a.pos, ship, true);
-            a.fireTimer = 0.8f + 0.6f * jitter(_rng);
+            a.fireTimer = scout ? 1.2f + 0.6f * jitter(_rng) : 0.8f + 0.6f * jitter(_rng);
         }
     } else {
         // Patrol: circle Earth at 1.3 radii and bombard unscorched land from there.
@@ -607,7 +784,11 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
         }
         const Vec2 n = a.pos.getNormalized();
         const Vec2 tangent(-n.y, n.x);
-        vel = tangent * 40.0f - n * ((a.pos.length() - a.orbitRadius) * 0.5f);
+        vel = tangent * (a.kind == kBomber ? 20.0f : 40.0f) - n * ((a.pos.length() - a.orbitRadius) * 0.5f);
+        // Bombers are slow.
+        if (a.kind == kBomber && vel.length() > 80.0f) {
+            vel = vel.getNormalized() * 80.0f;
+        }
         a.fireTimer -= delta;
         if (a.fireTimer <= 0.0f) {
             Vec2 target;
@@ -616,7 +797,7 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
                 fireAt(a.pos, target, false);
                 const float higher = a.orbitRadius + 0.05f * _screenH;
                 a.orbitRadius = higher < 1.3f * R ? higher : 1.3f * R;
-                a.fireTimer = 2.5f + 2.0f * jitter(_rng);
+                a.fireTimer = (a.kind == kBomber ? 1.2f : 2.5f) + 2.0f * jitter(_rng); // bombers bomb about twice as often
             } else {
                 // No unscorched land in range: sink the orbit gradually toward Earth's centre, and check again soon.
                 const float lower = a.orbitRadius - 0.05f * _screenH;
@@ -690,6 +871,8 @@ void AlienFleet::setLock(int id)
     const int idx = indexOfAlien(id);
     if (idx >= 0) {
         _aliens[idx].lastLocked = _clock;
+        // Lock-on beep, pitched higher for the mothership.
+        AudioEngine::play2d(_aliens[idx].mothership ? "sfx/generated/lock_beep_high.ogg" : "sfx/generated/lock_beep.ogg", false, 0.4f);
     }
 }
 
@@ -778,7 +961,10 @@ void AlienFleet::fireMissile()
 void AlienFleet::explodeAt(const Vec2 &p, float size)
 {
     // Every explosion makes the rumble, louder for bigger blasts.
-    AudioEngine::play2d("sfx/kenney/missile_explosion.ogg", false, std::min(1.0f, 0.5f + 0.5f * size));
+    const float boom = volumeAt(p, std::min(1.0f, 0.5f + 0.5f * size));
+    if (boom > 0.0f) {
+        AudioEngine::play2d("sfx/kenney/missile_explosion.ogg", false, boom);
+    }
     _blasts.push_back({p, 0.0f, 75.0f * size, true});
     std::uniform_real_distribution<float> angle(0.0f, 6.2832f);
     std::uniform_real_distribution<float> speed(60.0f, 380.0f * size + 60.0f);
@@ -896,11 +1082,12 @@ void AlienFleet::updateMissiles(float delta)
         const float reach = b.maxR * 0.9f;
         for (Alien &a : _aliens) {
             if (!a.mothership && a.burn <= 0.0f && a.pos.distance(b.pos) <= reach) {
-                a.burn = kAlienBurnTime;
+                // Scouts are fragile: a fireball destroys them at once instead of setting them alight.
+                a.burn = a.kind == kScout ? 0.01f : kAlienBurnTime;
             }
         }
         if (shipPos.distance(b.pos) <= reach) {
-            shipHit();
+            shipHit(b.pos);
         }
     }
     for (size_t i = 0; i < _blasts.size();) {
@@ -932,6 +1119,7 @@ void AlienFleet::startVictory()
 {
     _victory = true;
     _victoryShown = true;
+    AudioEngine::play2d("sfx/generated/victory_fanfare.ogg", false, 0.8f);
     _victoryT = 0.0f;
     _nextBurst = 0.0f;
     _celebFx = DrawNode::create();
@@ -1135,6 +1323,23 @@ void AlienFleet::drawEffects()
         }
     }
 
+    // Shield ripple: a bright arc on the side that was hit, spreading around the ring as it fades.
+    if (_shieldFlash > 0.0f && !_shipDead) {
+        const Vec2 c = shipLocal();
+        const float k = 1.0f - _shieldFlash / kShieldFlashTime; // 0 at impact, 1 when gone
+        const float centreAng = atan2f(_shieldFlashDir.y, _shieldFlashDir.x);
+        const float spread = 0.5f + 1.2f * k; // half-width of the arc in radians
+        const float r = 14.0f + 3.0f * k;
+        const int seg = 16;
+        for (int i = 0; i < seg; i++) {
+            const float u0 = -1.0f + 2.0f * i / seg, u1 = -1.0f + 2.0f * (i + 1) / seg;
+            // Brightest at the impact point, fading toward the ends of the arc.
+            const float alpha = (1.0f - k) * (1.0f - fabsf(u0 + u1) * 0.5f) * 0.9f;
+            const float a0 = centreAng + u0 * spread, a1 = centreAng + u1 * spread;
+            _fx->drawSegment(c + Vec2(cosf(a0), sinf(a0)) * r, c + Vec2(cosf(a1), sinf(a1)) * r, 1.0f + (1.0f - k), Color4F(0.6f, 0.9f, 1.0f, alpha));
+        }
+    }
+
     for (const Missile &m : _missiles) {
         const Vec2 dir = m.vel.getNormalized();
         const bool lit = m.age >= kMissileBoostTime;
@@ -1201,6 +1406,30 @@ void AlienFleet::drawFleet()
                 const bool intact = k < kMothershipHits - a.hits;
                 const Color4F pip = intact ? Color4F(0.4f, 1.0f, 0.4f, 1.0f) : Color4F(0.5f, 0.1f, 0.1f, 1.0f);
                 _fx->drawDot(c + Vec2(-8.0f + 4.0f * k, -4.0f), 1.2f, pip);
+            }
+            continue;
+        }
+        if (a.kind == kScout) {
+            // Scout: a slim orange arrowhead pointing along its flight path.
+            const Vec2 f = a.vel.lengthSquared() > 0.0f ? a.vel.getNormalized() : Vec2(0.0f, 1.0f);
+            const Vec2 s(-f.y, f.x);
+            Vec2 dart[4] = {c + f * 5.0f, c - f * 3.0f + s * 3.5f, c - f * 1.5f, c - f * 3.0f - s * 3.5f};
+            _fx->drawSolidPoly(dart, 4, a.combat ? Color4F(1.0f, 0.45f, 0.15f, 1.0f) : Color4F(0.8f, 0.55f, 0.35f, 1.0f));
+            _fx->drawDot(c - f * 2.0f, 1.0f, Color4F(1.0f, 0.9f, 0.4f, 1.0f));
+            continue;
+        }
+        if (a.kind == kBomber) {
+            // Bomber: a wide, flat olive saucer with a row of bomb-bay lights underneath.
+            Vec2 wide[n], cab[n];
+            for (int i = 0; i < n; i++) {
+                const float ang = (float)i / n * 2.0f * (float)M_PI;
+                wide[i] = c + Vec2(cosf(ang) * 8.0f, sinf(ang) * 2.8f);
+                cab[i] = c + Vec2(cosf(ang) * 3.0f, 1.4f + sinf(ang) * 1.8f);
+            }
+            _fx->drawSolidPoly(wide, n, Color4F(0.45f, 0.5f, 0.3f, 1.0f));
+            _fx->drawSolidPoly(cab, n, Color4F(0.9f, 0.6f, 0.3f, 0.85f));
+            for (int k = -2; k <= 2; k++) {
+                _fx->drawDot(c + Vec2(k * 3.0f, -1.6f), 0.7f, Color4F(1.0f, 0.3f, 0.2f, 1.0f));
             }
             continue;
         }

@@ -55,6 +55,8 @@ public:
 	static const int PLANET_CENTER_Y = -1000;
 	Ship(cocos2d::Label *lblCoords, cocos2d::Node *farStars, cocos2d::Node *midStars, cocos2d::Node *nearStars, cocos2d::Node *planet);
 	void setReadouts(cocos2d::Label *x, cocos2d::Label *y, cocos2d::Label *s) { lblX = x; lblY = y; lblSpeed = s; }
+	// The Sun's position in world-node coordinates. Before it is drawn, a point far to the left stands in for it.
+	cocos2d::Vec2 sunPosition() const { return sunFx ? sunFx->getPosition() : cocos2d::Vec2(-1.0e9f, 0.0f); }
 	~Ship();
 	void onKeyPressed(cocos2d::EventKeyboard::KeyCode keyCode, cocos2d::Event * event);
 	void onKeyReleased(cocos2d::EventKeyboard::KeyCode keyCode, cocos2d::Event * event);

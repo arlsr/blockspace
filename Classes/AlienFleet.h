@@ -17,6 +17,8 @@ public:
     // Keys: R locks the raider nearest dead ahead, then cycles the longest-unlocked; E steps to the next tracked raider; F fires a missile.
     void onKey(cocos2d::EventKeyboard::KeyCode key);
     float zoomToSee() const; // zoom at which the nearest tracked raider reaches the screen edge, or 0 if none
+    // Lock tab above the console and its text. Both are hidden when nothing is locked.
+    void setLockDisplay(cocos2d::DrawNode* tab, cocos2d::Label* label) { _lockTab = tab; _lockLabel = label; }
 
 private:
     struct Alien {
@@ -31,6 +33,7 @@ private:
         float lastLocked = -1.0e9f; // game time of the last lock, so R can cycle the longest-ago target first
         bool mothership = false;    // the carrier: it launches raiders and takes several missile hits
         int hits = 0;               // missile hits the mothership has taken
+        int kind = 0;               // 0 standard raider, 1 scout, 2 bomber
     };
     struct Bolt {
         cocos2d::Vec2 pos;
@@ -94,7 +97,11 @@ private:
     };
 
     cocos2d::Vec2 shipLocal() const;
-    void shipHit();
+    void shipHit(const cocos2d::Vec2& from);
+    float volumeAt(const cocos2d::Vec2& p, float base) const;
+    void drawNightSide();
+    void drawArrows();
+    void updateLockLabel();
     void shipDestroyed();
     int indexOfAlien(int id) const;
     void updateTargeting();
@@ -156,6 +163,16 @@ private:
     cocos2d::DrawNode* _celebFx = nullptr;
     std::vector<Confetti> _confetti;
     std::vector<Firework> _fireworks;
+    cocos2d::DrawNode* _night = nullptr;   // Earth's night-side shading
+    float _nightAngle = 1.0e9f;            // Sun bearing the shading was last drawn for
+    cocos2d::DrawNode* _hudFx = nullptr;   // off-screen arrows, drawn unscaled over the world
+    cocos2d::Label* _lockLabel = nullptr;  // lock tab text
+    cocos2d::DrawNode* _lockTab = nullptr; // lock tab shape, redrawn each frame
+    int _lockShownId = 0;                  // target the tab is showing, to detect a fresh lock
+    float _lockSince = 0.0f;               // game time when the tab's current lock was made
+    float _shieldFlash = 0.0f;             // seconds left on the shield ripple
+    cocos2d::Vec2 _shieldFlashDir;         // direction from the ship to the last hit
+    bool _alarmArmed = true;               // the mothership alarm can sound again
     std::vector<Chunk> _chunks;
     std::vector<Fireball> _fireballs;
     float _spawnTimer = 5.0f;              // seconds until the next raider appears
