@@ -19,6 +19,8 @@ public:
     float zoomToSee() const; // zoom at which the nearest tracked raider reaches the screen edge, or 0 if none
     // Lock tab above the console and its text. Both are hidden when nothing is locked.
     void setLockDisplay(cocos2d::DrawNode* tab, cocos2d::Label* label) { _lockTab = tab; _lockLabel = label; }
+    // Shield status label above the console's right end.
+    void setShieldLabel(cocos2d::Label* label) { _shieldLabel = label; }
 
 private:
     struct Alien {
@@ -168,6 +170,8 @@ private:
     cocos2d::DrawNode* _hudFx = nullptr;   // off-screen arrows, drawn unscaled over the world
     cocos2d::Label* _lockLabel = nullptr;  // lock tab text
     cocos2d::DrawNode* _lockTab = nullptr; // lock tab shape, redrawn each frame
+    cocos2d::Label* _shieldLabel = nullptr; // shield status text on the console
+    void updateShieldLabel();
     int _lockShownId = 0;                  // target the tab is showing, to detect a fresh lock
     float _lockSince = 0.0f;               // game time when the tab's current lock was made
     float _shieldFlash = 0.0f;             // seconds left on the shield ripple

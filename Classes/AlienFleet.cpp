@@ -586,6 +586,7 @@ void AlienFleet::update(float delta)
     drawEffects();
     drawArrows();
     updateLockLabel();
+    updateShieldLabel();
 }
 
 // Earth's night side: dark layers over the half facing away from the Sun, softening toward the day-night line.
@@ -651,6 +652,31 @@ void AlienFleet::drawArrows()
         const Color4F col = a.id == _lockId ? Color4F(1.0f, 0.2f, 0.2f, 1.0f) : Color4F(1.0f, 0.75f, 0.2f, 0.9f);
         Vec2 tri[3] = {tip, tip - f * size * 1.6f + s * size, tip - f * size * 1.6f - s * size};
         _hudFx->drawSolidPoly(tri, 3, col);
+    }
+}
+
+// Shield status on the console: the seconds left while it is down. It blinks in the final 10 s.
+void AlienFleet::updateShieldLabel()
+{
+    if (!_shieldLabel) {
+        return;
+    }
+    if (_shipDead) {
+        _shieldLabel->setVisible(false);
+        return;
+    }
+    _shieldLabel->setVisible(true);
+    if (_shieldDown > 0.0f) {
+        char buf[48];
+        snprintf(buf, sizeof(buf), "SHIELD DOWN  %d S", (int)ceilf(_shieldDown));
+        _shieldLabel->setString(buf);
+        _shieldLabel->setColor(Color3B(255, 170, 60));
+        const bool blink = _shieldDown < 10.0f && fmodf(_clock, 0.5f) < 0.25f;
+        _shieldLabel->setOpacity(blink ? 110 : 255);
+    } else {
+        _shieldLabel->setString("SHIELD UP");
+        _shieldLabel->setColor(Color3B(120, 220, 255));
+        _shieldLabel->setOpacity(255);
     }
 }
 

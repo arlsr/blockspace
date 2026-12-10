@@ -245,6 +245,15 @@ bool GameScene::init()
         fleet->setLockDisplay(lockTab, lockLabel);
     }
 
+    // Shield status: sits above the console's right end, opposite the lock tab.
+    {
+        auto shieldLabel = Label::createWithTTF("", "fonts/ShareTechMono-Regular.ttf", 10);
+        shieldLabel->setAnchorPoint(Vec2(1.0f, 0.5f));
+        shieldLabel->setPosition(hr - 6.0f, hudTop + 9.0f);
+        this->addChild(shieldLabel, 2);
+        fleet->setShieldLabel(shieldLabel);
+    }
+
     {
         DrawNode* ls[3] = { farStars, midStars, nearStars };
         buildStarfield(ls, 1.0f, Vec2::ZERO, origin, visibleSize);
