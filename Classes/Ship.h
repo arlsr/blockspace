@@ -1,5 +1,6 @@
 #pragma once
 #include "cocos2d.h"
+#include <vector>
 
 class Ship :
 	public cocos2d::Sprite
@@ -20,6 +21,11 @@ private:
 	int shockNext = 0;
 	float shockClock = 0.0f;
 	cocos2d::DrawNode *shockFx = nullptr;
+	// Engine exhaust: puffs left behind the nose while thrusting, in world coordinates.
+	struct TrailPoint { float x, y, born; };
+	std::vector<TrailPoint> trail;
+	float trailEmitIn = 0.0f;
+	cocos2d::DrawNode *trailFx = nullptr;
 	cocos2d::DrawNode *sunFx = nullptr;
 	// Earth's position and velocity in simulation coordinates. Earth orbits the fixed Sun.
 	float earthX = 0.0f;
@@ -63,6 +69,7 @@ public:
 	void stepForward(float delta);
 	void brakeRetro(float delta);
 	void updateRetroFlame();
+	void updateTrail(float delta);
 	void strafe(int side);
 	void disable() { disabled = true; }
 	bool launchSoundPending = false; // set by a spacebar launch; the fleet plays the sound and clears it

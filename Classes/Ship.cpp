@@ -317,9 +317,46 @@ void Ship::updateRetroFlame()
 	}
 }
 
+// Engine exhaust: while thrusting, a puff is left behind the nose. Puffs are in world coordinates and fade in 0.9 s.
+void Ship::updateTrail(float delta)
+{
+	if (!trailFx) {
+		trailFx = cocos2d::DrawNode::create();
+		planet->addChild(trailFx, 1);
+	}
+	trailFx->clear();
+	const float trailLife = 0.9f;
+	if (propellingForward && !disabled) {
+		trailEmitIn -= delta;
+		if (trailEmitIn <= 0.0f) {
+			trailEmitIn = 0.016f;
+			const float r = getRotation() * (float)M_PI / 180.0f;
+			// The nose points up at zero rotation and turns clockwise, so the exhaust comes from 12 px behind it.
+			trail.push_back({worldX - sinf(r) * 12.0f, worldY - cosf(r) * 12.0f, shockClock});
+		}
+	}
+	for (size_t i = 0; i < trail.size();) {
+		if (shockClock - trail[i].born > trailLife) {
+			trail[i] = trail.back();
+			trail.pop_back();
+		} else {
+			++i;
+		}
+	}
+	for (const TrailPoint &p : trail) {
+		const float age = (shockClock - p.born) / trailLife; // 0 when fresh, 1 when gone
+		const float fade = 1.0f - age;
+		const cocos2d::Vec2 c(p.x - earthX, p.y - earthY);
+		const float rad = 2.0f + 4.0f * age; // puffs spread as they cool
+		trailFx->drawDot(c, rad * 1.8f, cocos2d::Color4F(1.0f, 0.5f, 0.15f, 0.12f * fade));
+		trailFx->drawDot(c, rad, cocos2d::Color4F(1.0f, 0.8f, 0.4f, 0.45f * fade));
+	}
+}
+
 void Ship::update(float delta)
 {
 	shockClock += delta;
+	updateTrail(delta);
 	tapTime += delta;
 	strafeClock -= delta;
 	if (disabled) {
