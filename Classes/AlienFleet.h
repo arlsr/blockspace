@@ -163,6 +163,8 @@ private:
     float _victoryT = 0.0f;      // seconds since victory
     float _nextBurst = 0.0f;     // seconds until the next firework
     cocos2d::DrawNode* _celebFx = nullptr;
+    cocos2d::Label* _celebTitle = nullptr; // "Earth Saved" title
+    cocos2d::Label* _celebSub = nullptr;   // subtitle under the title
     std::vector<Confetti> _confetti;
     std::vector<Firework> _fireworks;
     cocos2d::DrawNode* _night = nullptr;   // Earth's night-side shading

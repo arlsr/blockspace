@@ -1150,10 +1150,19 @@ void AlienFleet::startVictory()
     _nextBurst = 0.0f;
     _celebFx = DrawNode::create();
     Director::getInstance()->getRunningScene()->addChild(_celebFx, 998);
-    auto label = Label::createWithSystemFont("Earth Saved", "Arial", 72);
-    label->setPosition(Director::getInstance()->getVisibleOrigin() + Director::getInstance()->getVisibleSize() * 0.5f);
-    label->setColor(Color3B(255, 215, 0));
-    _celebFx->addChild(label, 1);
+    const Vec2 mid = Director::getInstance()->getVisibleOrigin() + Director::getInstance()->getVisibleSize() * 0.5f;
+    // Gold title with a warm glow, and a cyan subtitle in the same mono face as the console.
+    _celebTitle = Label::createWithTTF("EARTH SAVED", "fonts/ShareTechMono-Regular.ttf", 64);
+    _celebTitle->setPosition(mid + Vec2(0.0f, 18.0f));
+    _celebTitle->setColor(Color3B(255, 220, 120));
+    _celebTitle->enableGlow(Color4B(255, 170, 40, 255));
+    _celebTitle->setOpacity(0);
+    _celebFx->addChild(_celebTitle, 1);
+    _celebSub = Label::createWithTTF("MISSION COMPLETE", "fonts/ShareTechMono-Regular.ttf", 16);
+    _celebSub->setPosition(mid + Vec2(0.0f, -32.0f));
+    _celebSub->setColor(Color3B(120, 230, 255));
+    _celebSub->setOpacity(0);
+    _celebFx->addChild(_celebSub, 1);
 }
 
 void AlienFleet::updateVictory(float delta)
@@ -1172,6 +1181,16 @@ void AlienFleet::updateVictory(float delta)
     const Size vs = Director::getInstance()->getVisibleSize();
     std::uniform_real_distribution<float> unit(0.0f, 1.0f);
     _celebFx->clear();
+
+    // The title fades in and settles from a larger size, holds, then fades out over the last second.
+    // The subtitle follows half a second later.
+    const float out = std::min(1.0f, std::max(0.0f, (5.0f - _victoryT) / 1.0f));
+    const float titleIn = std::min(1.0f, _victoryT / 0.6f);
+    const float subIn = std::min(1.0f, std::max(0.0f, (_victoryT - 0.5f) / 0.5f));
+    const float settle = std::min(1.0f, _victoryT / 0.5f);
+    _celebTitle->setOpacity(static_cast<GLubyte>(255.0f * titleIn * out));
+    _celebTitle->setScale(1.25f - 0.25f * settle);
+    _celebSub->setOpacity(static_cast<GLubyte>(255.0f * subIn * out));
 
     // A firework bursts every 0.6 to 1.2 s in the upper part of the screen.
     _nextBurst -= delta;
