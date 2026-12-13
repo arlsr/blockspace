@@ -484,10 +484,15 @@ void AlienFleet::update(float delta)
 
     // While the mothership lives, it launches a raider every 5 s toward the ship. Once destroyed, nothing spawns.
     if (_mothershipId != 0) {
+        if (!_rageShown && mothershipRaging()) {
+            _rageShown = true;
+            _callout = "MOTHERSHIP RAGE";
+            _calloutAt = _clock;
+        }
         _spawnTimer -= delta;
         const int mi = indexOfAlien(_mothershipId);
         if (_spawnTimer <= 0.0f && mi >= 0 && _aliens.size() < kMaxAliens) {
-            _spawnTimer += 5.0f;
+            _spawnTimer += mothershipRaging() ? 2.5f : 5.0f;
             // Half are standard raiders, three in ten are scouts and one in five is a bomber.
             std::uniform_real_distribution<float> roll(0.0f, 1.0f);
             const float r = roll(_rng);
@@ -654,6 +659,17 @@ void AlienFleet::drawArrows()
         Vec2 tri[3] = {tip, tip - f * size * 1.6f + s * size, tip - f * size * 1.6f - s * size};
         _hudFx->drawSolidPoly(tri, 3, col);
     }
+}
+
+// True once the mothership has taken two hits, leaving three or fewer.
+bool AlienFleet::mothershipRaging() const
+{
+    for (const Alien &a : _aliens) {
+        if (a.mothership) {
+            return a.hits >= 2;
+        }
+    }
+    return false;
 }
 
 // Kill chains: each kill within 4 s of the last extends the chain. The multiplier is the chain length, up to x5.
@@ -835,7 +851,8 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
                 fireAt(a.pos + perp * 8.0f, ship, true);
                 fireAt(a.pos - perp * 8.0f, ship, true);
             }
-            a.fireTimer = 0.4f + 0.2f * jitter(_rng);
+            // Raging cannons fire twice as fast.
+            a.fireTimer = mothershipRaging() ? 0.2f + 0.15f * jitter(_rng) : 0.4f + 0.2f * jitter(_rng);
         }
         return;
     }

@@ -184,6 +184,8 @@ private:
     cocos2d::Label *_scoreLabel = nullptr;
     cocos2d::Label *_calloutLabel = nullptr;
     void registerKill(bool mothership);
+    bool mothershipRaging() const;     // true once the mothership has three or fewer hits left
+    bool _rageShown = false;           // the RAGE callout has played for this mothership
     void updateScoreHud();
     int _lockShownId = 0;                  // target the tab is showing, to detect a fresh lock
     float _lockSince = 0.0f;               // game time when the tab's current lock was made
