@@ -254,6 +254,21 @@ bool GameScene::init()
         fleet->setShieldLabel(shieldLabel);
     }
 
+    // Score readout to the left of the console, and the kill callout near the top of the screen.
+    {
+        auto scoreLabel = Label::createWithTTF("SCORE 0", "fonts/ShareTechMono-Regular.ttf", 10);
+        scoreLabel->setAnchorPoint(Vec2(0.0f, 0.5f));
+        scoreLabel->setPosition(hl + 6.0f, hudTop + 9.0f);
+        this->addChild(scoreLabel, 2);
+        auto callout = Label::createWithTTF("", "fonts/ShareTechMono-Regular.ttf", 22);
+        callout->setPosition(cx, origin.y + visibleSize.height * 0.78f);
+        callout->setColor(Color3B(255, 215, 110));
+        callout->enableGlow(Color4B(255, 150, 40, 255));
+        callout->setVisible(false);
+        this->addChild(callout, 2);
+        fleet->setScoreLabels(scoreLabel, callout);
+    }
+
     {
         DrawNode* ls[3] = { farStars, midStars, nearStars };
         buildStarfield(ls, 1.0f, Vec2::ZERO, origin, visibleSize);

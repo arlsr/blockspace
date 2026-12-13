@@ -587,6 +587,7 @@ void AlienFleet::update(float delta)
     drawArrows();
     updateLockLabel();
     updateShieldLabel();
+    updateScoreHud();
 }
 
 // Earth's night side: dark layers over the half facing away from the Sun, softening toward the day-night line.
@@ -652,6 +653,63 @@ void AlienFleet::drawArrows()
         const Color4F col = a.id == _lockId ? Color4F(1.0f, 0.2f, 0.2f, 1.0f) : Color4F(1.0f, 0.75f, 0.2f, 0.9f);
         Vec2 tri[3] = {tip, tip - f * size * 1.6f + s * size, tip - f * size * 1.6f - s * size};
         _hudFx->drawSolidPoly(tri, 3, col);
+    }
+}
+
+// Kill chains: each kill within 4 s of the last extends the chain. The multiplier is the chain length, up to x5.
+void AlienFleet::registerKill(bool mothership)
+{
+    if (_clock - _lastKillAt > 4.0f) {
+        _chain = 0;
+    }
+    _lastKillAt = _clock;
+    _chain++;
+    const int mult = std::min(5, _chain);
+    _score += (long)(mothership ? 500 : 100) * mult;
+    const char *call = nullptr;
+    if (mothership) {
+        call = "MOTHERSHIP DOWN";
+    } else if (_chain == 2) {
+        call = "DOUBLE KILL";
+    } else if (_chain == 3) {
+        call = "TRIPLE KILL";
+    } else if (_chain == 4) {
+        call = "QUAD KILL";
+    } else if (_chain >= 5) {
+        call = "RAMPAGE";
+    }
+    if (call) {
+        _callout = call;
+        _calloutAt = _clock;
+    }
+}
+
+// Score readout with the live multiplier, and the kill callout that fades out after 1.5 s.
+void AlienFleet::updateScoreHud()
+{
+    const bool chaining = _chain >= 2 && _clock - _lastKillAt <= 4.0f;
+    if (_scoreLabel) {
+        char buf[64];
+        if (chaining) {
+            snprintf(buf, sizeof(buf), "SCORE %ld   X%d", _score, std::min(5, _chain));
+        } else {
+            snprintf(buf, sizeof(buf), "SCORE %ld", _score);
+        }
+        _scoreLabel->setString(buf);
+        _scoreLabel->setColor(chaining ? Color3B(255, 200, 90) : Color3B(140, 245, 255));
+        _scoreLabel->setVisible(!_shipDead);
+    }
+    if (_calloutLabel) {
+        const float age = _clock - _calloutAt;
+        if (age > 1.5f || _shipDead) {
+            _calloutLabel->setVisible(false);
+        } else {
+            _calloutLabel->setString(_callout);
+            _calloutLabel->setVisible(true);
+            _calloutLabel->setOpacity(static_cast<GLubyte>(255.0f * (1.0f - age / 1.5f)));
+            // The text starts 30% larger and settles in over a quarter second.
+            _calloutLabel->setScale(1.0f + 0.3f * std::max(0.0f, 1.0f - age / 0.25f));
+        }
     }
 }
 
@@ -1075,11 +1133,13 @@ void AlienFleet::updateMissiles(float delta)
             gone = true;
             if (++_aliens[hit].hits >= kMothershipHits) {
                 explodeAt(_aliens[hit].pos, 2.0f);
+                registerKill(true);
                 _mothershipId = 0;
                 _aliens.erase(_aliens.begin() + hit);
             }
         } else if (hit >= 0) {
             explodeAt(m.pos, 1.0f);
+            registerKill(false);
             _aliens.erase(_aliens.begin() + hit);
             gone = true;
         } else if (shocked) {
@@ -1293,6 +1353,7 @@ void AlienFleet::updateBurning(float delta)
             a.burn -= delta;
             if (a.burn <= 0.0f) {
                 explodeAt(a.pos, 0.5f);
+                registerKill(false);
                 _aliens.erase(_aliens.begin() + i);
                 continue;
             }

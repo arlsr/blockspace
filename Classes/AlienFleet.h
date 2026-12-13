@@ -21,6 +21,7 @@ public:
     void setLockDisplay(cocos2d::DrawNode* tab, cocos2d::Label* label) { _lockTab = tab; _lockLabel = label; }
     // Shield status label above the console's right end.
     void setShieldLabel(cocos2d::Label* label) { _shieldLabel = label; }
+    void setScoreLabels(cocos2d::Label* score, cocos2d::Label* callout) { _scoreLabel = score; _calloutLabel = callout; }
 
 private:
     struct Alien {
@@ -174,6 +175,16 @@ private:
     cocos2d::DrawNode* _lockTab = nullptr; // lock tab shape, redrawn each frame
     cocos2d::Label* _shieldLabel = nullptr; // shield status text on the console
     void updateShieldLabel();
+    // Kill chains: consecutive kills within 4 s raise a score multiplier of up to x5.
+    int _chain = 0;                    // kills in the current chain
+    float _lastKillAt = -100.0f;       // game time of the last kill
+    long _score = 0;
+    const char *_callout = "";         // text of the latest kill callout
+    float _calloutAt = -100.0f;        // game time the callout appeared
+    cocos2d::Label *_scoreLabel = nullptr;
+    cocos2d::Label *_calloutLabel = nullptr;
+    void registerKill(bool mothership);
+    void updateScoreHud();
     int _lockShownId = 0;                  // target the tab is showing, to detect a fresh lock
     float _lockSince = 0.0f;               // game time when the tab's current lock was made
     float _shieldFlash = 0.0f;             // seconds left on the shield ripple
