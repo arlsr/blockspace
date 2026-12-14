@@ -608,17 +608,37 @@ void AlienFleet::drawNightSide()
     _night->clear();
     const float R = (float)Ship::PLANET_RADIUS;
     const float anti = ang + (float)M_PI;
-    const int seg = 64;
-    for (int k = 0; k < 8; k++) {
-        // Each layer covers the disc beyond a chord set further into the night, so the darkness builds gradually.
-        const float depth = -0.15f + 0.07f * k;
-        const float half = acosf(std::max(-1.0f, std::min(1.0f, depth)));
-        Vec2 pts[seg + 1];
-        for (int i = 0; i <= seg; i++) {
-            const float a = anti - half + 2.0f * half * i / seg;
-            pts[i] = Vec2(cosf(a), sinf(a)) * R;
+    // The darkness rises along a smoothstep from just inside the day side (x0) to well into the night (x1).
+    // x is the distance along the anti-Sun direction as a fraction of Earth's radius.
+    // Thin bands that don't overlap, each about 10 px wide, keep each step in darkness below what the eye can see.
+    const float x0 = -0.15f, x1 = 0.35f, maxA = 0.64f;
+    const int bands = 50;
+    std::vector<Vec2> pts;
+    // Points on Earth's rim from angle 'from' to 'to', measured from the anti-Sun direction, about 7.6 px apart.
+    auto arc = [&](float from, float to) {
+        const int n = std::max(1, (int)ceilf(fabsf(to - from) / 0.008f));
+        for (int i = 0; i <= n; i++) {
+            const float t = from + (to - from) * i / n;
+            pts.push_back(Vec2(cosf(anti + t), sinf(anti + t)) * R);
         }
-        _night->drawSolidPoly(pts, seg + 1, Color4F(0.0f, 0.02f, 0.06f, 0.12f));
+    };
+    for (int k = 0; k <= bands; k++) {
+        // Band k spans x from d0 to d1. The last band is the deep-night cap out to the far rim.
+        const float d0 = x0 + (x1 - x0) * k / bands;
+        const float d1 = k < bands ? x0 + (x1 - x0) * (k + 1) / bands : 1.0f;
+        float alpha = maxA;
+        if (k < bands) {
+            const float s = (k + 0.5f) / bands;
+            alpha = maxA * s * s * (3.0f - 2.0f * s);
+        }
+        const float t0 = acosf(d0), t1 = acosf(d1);
+        pts.clear();
+        arc(t0, t1);
+        if (t1 < 1.0e-4f) {
+            pts.pop_back(); // the cap's two arcs meet at the far rim
+        }
+        arc(-t1, -t0);
+        _night->drawSolidPoly(pts.data(), (unsigned int)pts.size(), Color4F(0.0f, 0.02f, 0.06f, alpha));
     }
 }
 
