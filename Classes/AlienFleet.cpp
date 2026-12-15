@@ -16,6 +16,9 @@ const float kMissileHitRadius = 9.0f;      // px
 const float kBlastLife = 1.6f;
 const float kAlienBurnTime = 3.0f;        // seconds a raider burns before it falls
 const float kShipBurnTime = 8.0f;
+const float kEmpRadius = 1.0f;      // EMP reach in screen heights
+const float kEmpStun = 3.0f;        // seconds a raider stays stunned
+const float kEmpRecharge = 30.0f;   // seconds before the EMP can fire again
 const int kShieldHits = 2;           // hits the shield takes before it deactivates
 const float kShieldDownTime = 60.0f; // seconds the shield stays down         // seconds the player's ship burns             // seconds
 }
@@ -81,6 +84,7 @@ bool AlienFleet::initFleet(Node* planet, Node* ship, float screenHeight)
     AudioEngine::preload("sfx/freesound/missile_launch_woosh.mp3");
     AudioEngine::preload("sfx/kenney/alien_pew.ogg");
     AudioEngine::preload("sfx/kenney/missile_explosion.ogg");
+    AudioEngine::preload("sfx/generated/emp_pulse.ogg");
     for (const char *f : {"shield_hit", "shield_down", "shield_up", "lock_beep", "lock_beep_high", "mothership_alarm", "victory_fanfare"}) {
         AudioEngine::preload(std::string("sfx/generated/") + f + ".ogg");
     }
@@ -455,6 +459,9 @@ void AlienFleet::update(float delta)
             return;
         }
     }
+    if (_empRecharge > 0.0f) {
+        _empRecharge = std::max(0.0f, _empRecharge - delta);
+    }
     if (_shieldDown > 0.0f) {
         _shieldDown = std::max(0.0f, _shieldDown - delta);
         if (_shieldDown <= 0.0f) {
@@ -593,6 +600,7 @@ void AlienFleet::update(float delta)
     updateLockLabel();
     updateShieldLabel();
     updateScoreHud();
+    updateEmpLabel();
 }
 
 // Earth's night side: dark layers over the half facing away from the Sun, softening toward the day-night line.
@@ -749,6 +757,91 @@ void AlienFleet::updateScoreHud()
     }
 }
 
+// EMP pulse: raiders within one screen are stunned for 3 s and enemy bolts inside it fizzle out.
+// The mothership is shielded against it. Recharges over 30 s.
+void AlienFleet::triggerEmp()
+{
+    if (_shipDead || _empRecharge > 0.0f) {
+        return;
+    }
+    _empRecharge = kEmpRecharge;
+    _empAt = _clock;
+    _empOrigin = shipLocal();
+    const float radius = kEmpRadius * _screenH;
+    for (Alien &a : _aliens) {
+        if (!a.mothership && a.pos.distance(_empOrigin) < radius) {
+            a.stun = kEmpStun;
+        }
+    }
+    for (size_t i = 0; i < _bolts.size();) {
+        if (_bolts[i].pos.distance(_empOrigin) < radius) {
+            _bolts[i] = _bolts.back();
+            _bolts.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    AudioEngine::play2d("sfx/generated/emp_pulse.ogg", false, 0.7f);
+}
+
+// EMP status on the console: READY, or the seconds left to recharge.
+void AlienFleet::updateEmpLabel()
+{
+    if (!_empLabel) {
+        return;
+    }
+    if (_shipDead) {
+        _empLabel->setVisible(false);
+        return;
+    }
+    _empLabel->setVisible(true);
+    if (_empRecharge <= 0.0f) {
+        _empLabel->setString("EMP READY  [Q]");
+        _empLabel->setColor(Color3B(140, 245, 255));
+    } else {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "EMP  %d S", (int)ceilf(_empRecharge));
+        _empLabel->setString(buf);
+        _empLabel->setColor(Color3B(120, 140, 150));
+    }
+}
+
+// The pulse ring expanding from the ship, and electric arcs crackling around stunned raiders.
+void AlienFleet::drawEmp()
+{
+    const float radius = kEmpRadius * _screenH;
+    const float age = _clock - _empAt;
+    if (age < 0.6f) {
+        const float t = age / 0.6f;
+        const float r = radius * (1.0f - (1.0f - t) * (1.0f - t)); // races out, then eases to full size
+        const float fade = 1.0f - t;
+        _fx->drawCircle(_empOrigin, r, 0.0f, 96, false, Color4F(0.5f, 0.85f, 1.0f, 0.8f * fade));
+        _fx->drawCircle(_empOrigin, r * 0.85f, 0.0f, 96, false, Color4F(0.7f, 0.95f, 1.0f, 0.4f * fade));
+        if (age < 0.12f) {
+            _fx->drawDot(_empOrigin, 18.0f * (1.0f - age / 0.12f), Color4F(0.8f, 0.95f, 1.0f, 0.6f));
+        }
+    }
+    for (const Alien &al : _aliens) {
+        if (al.stun <= 0.0f) {
+            continue;
+        }
+        // Three jagged arcs, reshuffled 20 times a second, fading over the last half second of the stun.
+        const float fade = std::min(1.0f, al.stun / 0.5f);
+        for (int k = 0; k < 3; k++) {
+            const float seed = al.id * 1.7f + k * 2.1f + floorf(_clock * 20.0f) * 0.9f;
+            const float a0 = fmodf(seed * 3.3f, 6.2832f);
+            Vec2 p = al.pos + Vec2(cosf(a0), sinf(a0)) * 8.0f;
+            for (int s = 0; s < 3; s++) {
+                const float a1 = a0 + 0.5f * (s + 1);
+                const float rr = 7.0f + 3.0f * sinf(seed * 5.0f + s * 2.3f);
+                const Vec2 q = al.pos + Vec2(cosf(a1), sinf(a1)) * rr;
+                _fx->drawSegment(p, q, 0.5f, Color4F(0.55f, 0.85f, 1.0f, 0.8f * fade));
+                p = q;
+            }
+        }
+    }
+}
+
 // Shield status on the console: the seconds left while it is down. It blinks in the final 10 s.
 void AlienFleet::updateShieldLabel()
 {
@@ -834,6 +927,13 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
 {
     const float R = (float)Ship::PLANET_RADIUS;
     const float dShip = a.pos.distance(ship);
+    // Stunned by the EMP: no steering and no firing, just a drift that slows toward a stop.
+    if (a.stun > 0.0f) {
+        a.stun = std::max(0.0f, a.stun - delta);
+        a.vel *= expf(-2.0f * delta);
+        a.pos += a.vel * delta;
+        return;
+    }
     if (a.mothership) {
         // The carrier closes to its standoff distance from the ship, then holds there and drifts slowly.
         const float standoff = kMothershipStandoff * _screenH;
@@ -1056,6 +1156,8 @@ void AlienFleet::onKey(EventKeyboard::KeyCode key)
         setLock(_tracked[idx]);
     } else if (key == EventKeyboard::KeyCode::KEY_F) {
         fireMissile();
+    } else if (key == EventKeyboard::KeyCode::KEY_Q) {
+        triggerEmp();
     }
 }
 
@@ -1429,6 +1531,7 @@ float AlienFleet::zoomToSee() const
 // Tracking brackets on every raider in range (amber), with the locked one in red. Missiles, blasts and sparks are drawn here too.
 void AlienFleet::drawEffects()
 {
+    drawEmp();
     for (int id : _tracked) {
         const int idx = indexOfAlien(id);
         if (idx < 0) {

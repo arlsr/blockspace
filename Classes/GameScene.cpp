@@ -254,6 +254,15 @@ bool GameScene::init()
         fleet->setShieldLabel(shieldLabel);
     }
 
+    // EMP status: just above the shield label.
+    {
+        auto empLabel = Label::createWithTTF("", "fonts/ShareTechMono-Regular.ttf", 10);
+        empLabel->setAnchorPoint(Vec2(1.0f, 0.5f));
+        empLabel->setPosition(hr - 6.0f, hudTop + 21.0f);
+        this->addChild(empLabel, 2);
+        fleet->setEmpLabel(empLabel);
+    }
+
     // Score readout to the left of the console, and the kill callout near the top of the screen.
     {
         auto scoreLabel = Label::createWithTTF("SCORE 0", "fonts/ShareTechMono-Regular.ttf", 10);
