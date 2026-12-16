@@ -263,6 +263,14 @@ bool GameScene::init()
         fleet->setEmpLabel(empLabel);
     }
 
+    // Missile magazine: five icons just above the EMP label.
+    {
+        auto missileIcons = DrawNode::create();
+        missileIcons->setPosition(hr - 6.0f, hudTop + 33.0f);
+        this->addChild(missileIcons, 2);
+        fleet->setMissileIcons(missileIcons);
+    }
+
     // Score readout to the left of the console, and the kill callout near the top of the screen.
     {
         auto scoreLabel = Label::createWithTTF("SCORE 0", "fonts/ShareTechMono-Regular.ttf", 10);

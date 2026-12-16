@@ -22,6 +22,7 @@ public:
     // Shield status label above the console's right end.
     void setShieldLabel(cocos2d::Label* label) { _shieldLabel = label; }
     void setEmpLabel(cocos2d::Label* label) { _empLabel = label; }
+    void setMissileIcons(cocos2d::DrawNode* node) { _missileIcons = node; }
     void setScoreLabels(cocos2d::Label* score, cocos2d::Label* callout) { _scoreLabel = score; _calloutLabel = callout; }
 
 private:
@@ -189,12 +190,16 @@ private:
     bool mothershipRaging() const;     // true once the mothership has three or fewer hits left
     bool _rageShown = false;           // the RAGE callout has played for this mothership
     // EMP pulse (Q): stuns raiders near the ship and wipes out enemy bolts, then recharges.
+    int _missileAmmo = 5;             // missiles left in the magazine
+    float _missileReload = 0.0f;      // seconds until the magazine is full again; 0 when not reloading
+    cocos2d::DrawNode *_missileIcons = nullptr;
     float _empRecharge = 0.0f;         // seconds until the EMP is ready; 0 when ready
     float _empAt = -100.0f;            // game time of the last pulse
     cocos2d::Vec2 _empOrigin;          // where the last pulse went off, planet-local
     cocos2d::Label *_empLabel = nullptr;
     void triggerEmp();
     void updateEmpLabel();
+    void updateMissileLabel();
     void drawEmp();
     void updateScoreHud();
     int _lockShownId = 0;                  // target the tab is showing, to detect a fresh lock

@@ -18,6 +18,8 @@ const float kAlienBurnTime = 3.0f;        // seconds a raider burns before it fa
 const float kShipBurnTime = 8.0f;
 const float kEmpRadius = 1.0f;      // EMP reach in screen heights
 const float kEmpStun = 3.0f;        // seconds a raider stays stunned
+const int kMissileMagazine = 5;     // missiles per magazine
+const float kMissileReload = 3.0f;  // seconds to refill an empty magazine
 const float kEmpRecharge = 30.0f;   // seconds before the EMP can fire again
 const int kShieldHits = 2;           // hits the shield takes before it deactivates
 const float kShieldDownTime = 60.0f; // seconds the shield stays down         // seconds the player's ship burns             // seconds
@@ -459,6 +461,12 @@ void AlienFleet::update(float delta)
             return;
         }
     }
+    if (_missileReload > 0.0f) {
+        _missileReload = std::max(0.0f, _missileReload - delta);
+        if (_missileReload <= 0.0f) {
+            _missileAmmo = kMissileMagazine;
+        }
+    }
     if (_empRecharge > 0.0f) {
         _empRecharge = std::max(0.0f, _empRecharge - delta);
     }
@@ -601,6 +609,7 @@ void AlienFleet::update(float delta)
     updateShieldLabel();
     updateScoreHud();
     updateEmpLabel();
+    updateMissileLabel();
 }
 
 // Earth's night side: dark layers over the half facing away from the Sun, softening toward the day-night line.
@@ -782,6 +791,38 @@ void AlienFleet::triggerEmp()
         }
     }
     AudioEngine::play2d("sfx/generated/emp_pulse.ogg", false, 0.7f);
+}
+
+// One small missile icon centred on cx, pointing up the console.
+static void drawMissileIcon(DrawNode *d, float cx, const Color4F &col)
+{
+    d->drawSolidRect(Vec2(cx - 1.5f, -4.0f), Vec2(cx + 1.5f, 4.0f), col);
+    d->drawTriangle(Vec2(cx - 1.5f, 4.0f), Vec2(cx + 1.5f, 4.0f), Vec2(cx, 8.0f), col);
+}
+
+// Missile magazine on the console: one icon per round. Fired rounds vanish. During the reload the
+// full row shows dimmed, and the icons light up again when the magazine is full.
+void AlienFleet::updateMissileLabel()
+{
+    if (!_missileIcons) {
+        return;
+    }
+    if (_shipDead) {
+        _missileIcons->setVisible(false);
+        return;
+    }
+    _missileIcons->setVisible(true);
+    _missileIcons->clear();
+    const bool reloading = _missileReload > 0.0f;
+    for (int i = 0; i < kMissileMagazine; i++) {
+        // The row ends at the right edge of the console, so the last icon sits at x = 0.
+        const float cx = -(kMissileMagazine - 1 - i) * 9.0f;
+        if (reloading) {
+            drawMissileIcon(_missileIcons, cx, Color4F(0.45f, 0.5f, 0.55f, 0.5f));
+        } else if (i < _missileAmmo) {
+            drawMissileIcon(_missileIcons, cx, Color4F(1.0f, 0.86f, 0.55f, 1.0f));
+        }
+    }
 }
 
 // EMP status on the console: READY, or the seconds left to recharge.
@@ -1164,6 +1205,14 @@ void AlienFleet::onKey(EventKeyboard::KeyCode key)
 // The missile leaves the nose at muzzle speed on top of the ship's own velocity. Its target is fixed at launch.
 void AlienFleet::fireMissile()
 {
+    // An empty magazine can't fire until the reload finishes.
+    if (_shipDead || _missileAmmo <= 0 || _missileReload > 0.0f) {
+        return;
+    }
+    _missileAmmo--;
+    if (_missileAmmo == 0) {
+        _missileReload = kMissileReload;
+    }
     const Ship *s = static_cast<const Ship *>(_ship);
     const Vec2 nose = s->noseDirection();
     Missile m;
