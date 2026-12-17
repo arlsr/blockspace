@@ -16,6 +16,9 @@ const float kMissileHitRadius = 9.0f;      // px
 const float kBlastLife = 1.6f;
 const float kAlienBurnTime = 3.0f;        // seconds a raider burns before it falls
 const float kShipBurnTime = 8.0f;
+const float kPickupChance = 0.25f;  // chance a standard raider drops something
+const float kPickupLife = 15.0f;    // seconds a pickup stays in space
+const float kPickupReach = 0.04f;   // collected within this many screen heights
 const float kEmpRadius = 1.0f;      // EMP reach in screen heights
 const float kEmpStun = 3.0f;        // seconds a raider stays stunned
 const int kMissileMagazine = 5;     // missiles per magazine
@@ -595,6 +598,7 @@ void AlienFleet::update(float delta)
     _clock += delta;
     updateMissiles(delta);
     updateBurning(delta);
+    updatePickups(delta);
     updateTargeting();
     drawFleet();
 
@@ -763,6 +767,72 @@ void AlienFleet::updateScoreHud()
             // The text starts 30% larger and settles in over a quarter second.
             _calloutLabel->setScale(1.0f + 0.3f * std::max(0.0f, 1.0f - age / 0.25f));
         }
+    }
+}
+
+// A standard raider may drop a pickup where it died. Missiles, shield repair and EMP are equally likely.
+void AlienFleet::dropAt(const Vec2 &p)
+{
+    std::uniform_real_distribution<float> roll(0.0f, 1.0f);
+    if (roll(_rng) >= kPickupChance) {
+        return;
+    }
+    Pickup k;
+    k.pos = p;
+    k.kind = (int)(roll(_rng) * 3.0f) % 3;
+    k.life = kPickupLife;
+    _pickups.push_back(k);
+}
+
+// Pickups drift in place, vanish when their time runs out, and apply their effect when the ship reaches them.
+void AlienFleet::updatePickups(float delta)
+{
+    const Vec2 ship = shipLocal();
+    const float reach = kPickupReach * _screenH;
+    for (size_t i = 0; i < _pickups.size();) {
+        _pickups[i].life -= delta;
+        if (_pickups[i].life <= 0.0f) {
+            _pickups.erase(_pickups.begin() + i);
+            continue;
+        }
+        if (!_shipDead && _pickups[i].pos.distance(ship) < reach) {
+            switch (_pickups[i].kind) {
+            case 0:
+                _missileAmmo = kMissileMagazine;
+                _missileReload = 0.0f;
+                break;
+            case 1:
+                // Bring the shield straight back up. Any fire goes out with it.
+                _shieldDown = 0.0f;
+                _shipBurn = 0.0f;
+                _shieldHits = 0;
+                break;
+            default:
+                _empRecharge = 0.0f;
+                break;
+            }
+            AudioEngine::play2d("sfx/generated/lock_beep_high.ogg", false, 0.6f);
+            _pickups.erase(_pickups.begin() + i);
+            continue;
+        }
+        ++i;
+    }
+}
+
+// Each pickup is a colour-coded ring with a dot at its centre. The ring pulses, and it fades over its last 3 s.
+void AlienFleet::drawPickups()
+{
+    for (const Pickup &k : _pickups) {
+        Color4F col(1.0f, 0.86f, 0.55f, 1.0f);  // missiles: amber
+        if (k.kind == 1) {
+            col = Color4F(0.5f, 0.95f, 1.0f, 1.0f);  // shield: cyan
+        } else if (k.kind == 2) {
+            col = Color4F(0.75f, 0.85f, 1.0f, 1.0f);  // EMP: blue-white
+        }
+        const float fade = std::min(1.0f, k.life / 3.0f);
+        const float pulse = 0.5f + 0.5f * sinf(_clock * 6.0f + k.pos.x * 0.01f);
+        _fx->drawCircle(k.pos, 9.0f + 2.0f * pulse, 0.0f, 24, false, Color4F(col.r, col.g, col.b, 0.9f * fade));
+        _fx->drawSolidCircle(k.pos, 3.5f, 0.0f, 16, Color4F(col.r, col.g, col.b, 0.9f * fade));
     }
 }
 
@@ -1327,6 +1397,7 @@ void AlienFleet::updateMissiles(float delta)
             }
         } else if (hit >= 0) {
             explodeAt(m.pos, 1.0f);
+            dropAt(_aliens[hit].pos);
             registerKill(false);
             _aliens.erase(_aliens.begin() + hit);
             gone = true;
@@ -1541,6 +1612,7 @@ void AlienFleet::updateBurning(float delta)
             a.burn -= delta;
             if (a.burn <= 0.0f) {
                 explodeAt(a.pos, 0.5f);
+                dropAt(a.pos);
                 registerKill(false);
                 _aliens.erase(_aliens.begin() + i);
                 continue;
@@ -1581,6 +1653,7 @@ float AlienFleet::zoomToSee() const
 void AlienFleet::drawEffects()
 {
     drawEmp();
+    drawPickups();
     for (int id : _tracked) {
         const int idx = indexOfAlien(id);
         if (idx < 0) {

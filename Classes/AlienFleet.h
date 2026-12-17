@@ -193,6 +193,16 @@ private:
     int _missileAmmo = 5;             // missiles left in the magazine
     float _missileReload = 0.0f;      // seconds until the magazine is full again; 0 when not reloading
     cocos2d::DrawNode *_missileIcons = nullptr;
+    // Power-up drops: a standard raider may leave one behind, collected by flying into it.
+    struct Pickup {
+        cocos2d::Vec2 pos;  // planet-local
+        int kind;           // 0 missiles, 1 shield repair, 2 EMP reset
+        float life;         // seconds left before it vanishes
+    };
+    std::vector<Pickup> _pickups;
+    void dropAt(const cocos2d::Vec2 &p);
+    void updatePickups(float delta);
+    void drawPickups();
     float _empRecharge = 0.0f;         // seconds until the EMP is ready; 0 when ready
     float _empAt = -100.0f;            // game time of the last pulse
     cocos2d::Vec2 _empOrigin;          // where the last pulse went off, planet-local
