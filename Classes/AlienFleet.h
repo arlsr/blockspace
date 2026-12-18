@@ -40,6 +40,7 @@ private:
         int hits = 0;               // missile hits the mothership has taken
         int kind = 0;               // 0 standard raider, 1 scout, 2 bomber
         float stun = 0.0f;          // seconds left stunned by the EMP; 0 when active
+        bool grazed = false;        // a near miss has already been scored for this raider
     };
     struct Bolt {
         cocos2d::Vec2 pos;
@@ -48,6 +49,7 @@ private:
         float travelled;        // pixels flown so far
         bool aimedAtShip;
         bool intercept;         // point-defence bolt: destroys the first missile it reaches
+        bool grazed = false;    // a near miss has already been scored for this bolt
     };
     struct Puff {
         cocos2d::Vec2 pos;
@@ -187,6 +189,8 @@ private:
     cocos2d::Label *_scoreLabel = nullptr;
     cocos2d::Label *_calloutLabel = nullptr;
     void registerKill(bool mothership);
+    void checkNearMisses(const cocos2d::Vec2 &ship);
+    void awardNearMiss();
     bool mothershipRaging() const;     // true once the mothership has three or fewer hits left
     bool _rageShown = false;           // the RAGE callout has played for this mothership
     // EMP pulse (Q): stuns raiders near the ship and wipes out enemy bolts, then recharges.

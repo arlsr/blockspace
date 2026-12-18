@@ -19,6 +19,9 @@ const float kShipBurnTime = 8.0f;
 const float kPickupChance = 0.25f;  // chance a standard raider drops something
 const float kPickupLife = 15.0f;    // seconds a pickup stays in space
 const float kPickupReach = 0.04f;   // collected within this many screen heights
+const float kNearMissRaider = 0.05f; // raider within this many screen heights counts as a near miss
+const float kNearMissBolt = 14.0f;   // bolt passing this close, px, counts as a near miss
+const int kNearMissPoints = 50;
 const float kEmpRadius = 1.0f;      // EMP reach in screen heights
 const float kEmpStun = 3.0f;        // seconds a raider stays stunned
 const int kMissileMagazine = 5;     // missiles per magazine
@@ -530,6 +533,7 @@ void AlienFleet::update(float delta)
     for (Alien &a : _aliens) {
         updateAlien(a, delta, ship);
     }
+    checkNearMisses(ship);
 
     // Flying into the mothership destroys the ship outright, whether or not the shield is up.
     const int carrier = indexOfAlien(_mothershipId);
@@ -738,6 +742,36 @@ void AlienFleet::registerKill(bool mothership)
     if (call) {
         _callout = call;
         _calloutAt = _clock;
+    }
+}
+
+// A near miss is a raider that gets close without the ship being hit, or a bolt that passes just
+// clear and is flying away. Each raider or bolt scores only once.
+void AlienFleet::awardNearMiss()
+{
+    _score += kNearMissPoints;
+    _callout = "NEAR MISS  +50";
+    _calloutAt = _clock;
+}
+
+void AlienFleet::checkNearMisses(const Vec2 &ship)
+{
+    if (_shipDead) {
+        return;
+    }
+    const float raiderReach = kNearMissRaider * _screenH;
+    for (Alien &a : _aliens) {
+        if (!a.mothership && !a.grazed && a.pos.distance(ship) < raiderReach) {
+            a.grazed = true;
+            awardNearMiss();
+        }
+    }
+    for (Bolt &b : _bolts) {
+        const float d = b.pos.distance(ship);
+        if (!b.grazed && d >= 6.0f && d < kNearMissBolt && (b.pos - ship).dot(b.vel) > 0.0f) {
+            b.grazed = true;
+            awardNearMiss();
+        }
     }
 }
 
