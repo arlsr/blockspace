@@ -54,6 +54,8 @@ private:
 	float velY;
 	float worldX;
 	float worldY;
+	float dashLeft = 0.0f;       // seconds of Warp Vault dash left
+	cocos2d::Vec2 dashDir;       // unit nose direction at the press
 public:
 	static const int STAR_TILE_SIZE = 1024;
 	static const int PLANET_RADIUS = 950;
@@ -72,6 +74,8 @@ public:
 	void updateTrail(float delta);
 	void strafe(int side);
 	void disable() { disabled = true; }
+	void startDash() { dashDir = noseDirection(); dashLeft = 0.12f; }
+	bool dashing() const { return dashLeft > 0.0f; }
 	bool launchSoundPending = false; // set by a spacebar launch; the fleet plays the sound and clears it
 	void update(float delta) override;
 	// Ship state for the fleet, relative to Earth's centre: position (px), velocity (px/s), and the unit nose direction.

@@ -254,13 +254,26 @@ bool GameScene::init()
         fleet->setShieldLabel(shieldLabel);
     }
 
-    // EMP status: just above the shield label.
+    // Ability bar: Q, W and E slots above the console centre.
     {
-        auto empLabel = Label::createWithTTF("", "fonts/ShareTechMono-Regular.ttf", 10);
-        empLabel->setAnchorPoint(Vec2(1.0f, 0.5f));
-        empLabel->setPosition(hr - 6.0f, hudTop + 21.0f);
-        this->addChild(empLabel, 2);
-        fleet->setEmpLabel(empLabel);
+        auto abilityBar = DrawNode::create();
+        abilityBar->setPosition(cx, hudTop + 36.0f);
+        this->addChild(abilityBar, 2);
+        const char *keys[4] = {"Q", "W", "E", "R"};
+        Label *cds[4] = {nullptr, nullptr, nullptr, nullptr};
+        for (int i = 0; i < 4; i++) {
+            const float sx = -51.0f + 34.0f * i;
+            auto key = Label::createWithTTF(keys[i], "fonts/ShareTechMono-Regular.ttf", 9);
+            key->setAnchorPoint(Vec2(0.0f, 1.0f));
+            key->setPosition(sx - 10.0f, 11.0f);
+            key->setColor(Color3B(150, 240, 255));
+            abilityBar->addChild(key, 3);
+            cds[i] = Label::createWithTTF("", "fonts/ShareTechMono-Regular.ttf", 12);
+            cds[i]->setPosition(cx + sx, hudTop + 36.0f);
+            cds[i]->setVisible(false);
+            this->addChild(cds[i], 3);
+        }
+        fleet->setAbilityBar(abilityBar, cds);
     }
 
     // Missile magazine: five icons just above the EMP label.

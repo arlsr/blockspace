@@ -41,6 +41,22 @@ bool AppDelegate::applicationDidFinishLaunching() {
     if(!glview) {
         glview = GLViewImpl::create("Blockspace");
         director->setOpenGLView(glview);
+
+        // Centre the window on the primary monitor.
+        GLFWwindow* window = static_cast<GLViewImpl*>(glview)->getWindow();
+        GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+        if (window && monitor) {
+            int monX = 0, monY = 0;
+            glfwGetMonitorPos(monitor, &monX, &monY);
+            const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+            int winW = 0, winH = 0;
+            glfwGetWindowSize(window, &winW, &winH);
+            if (mode) {
+                glfwSetWindowPos(window,
+                                 monX + (mode->width - winW) / 2,
+                                 monY + (mode->height - winH) / 2);
+            }
+        }
     }
 
     // turn on display FPS

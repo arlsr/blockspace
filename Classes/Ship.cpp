@@ -326,7 +326,7 @@ void Ship::updateTrail(float delta)
 	}
 	trailFx->clear();
 	const float trailLife = 0.9f;
-	if (propellingForward && !disabled) {
+	if (propellingForward && !disabled && !dashing()) {
 		trailEmitIn -= delta;
 		if (trailEmitIn <= 0.0f) {
 			trailEmitIn = 0.016f;
@@ -400,6 +400,13 @@ void Ship::update(float delta)
 	// Momentum: the ship keeps moving at its stored velocity when thrust is off.
 	worldX += velX * delta;
 	worldY += velY * delta;
+	// Warp Vault: an extra 1500 px/s along the dash direction for its duration. Velocity is untouched.
+	if (dashLeft > 0.0f) {
+		const float dt = std::min(delta, dashLeft);
+		worldX += dashDir.x * 1500.0f * dt;
+		worldY += dashDir.y * 1500.0f * dt;
+		dashLeft -= delta;
+	}
 	// The planet is fixed in world space, so its drawn position moves opposite to the ship.
 	cocos2d::Vec2 shipHome = this->getPosition();
 	// Earth orbits the fixed Sun under inverse-square gravity. The Sun is 1 AU (about 22,308,380 px) to the left, and Earth moves at about 4.44 px/s (about 30 km/s).

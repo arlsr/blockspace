@@ -22,7 +22,7 @@ public:
     void setLockDisplay(cocos2d::DrawNode* tab, cocos2d::Label* label) { _lockTab = tab; _lockLabel = label; }
     // Shield status label above the console's right end.
     void setShieldLabel(cocos2d::Label* label) { _shieldLabel = label; }
-    void setEmpLabel(cocos2d::Label* label) { _empLabel = label; }
+    void setAbilityBar(cocos2d::DrawNode* node, cocos2d::Label* const labels[4]) { _abBar = node; for (int i = 0; i < 4; i++) { _abLabels[i] = labels[i]; } }
     void setMissileIcons(cocos2d::DrawNode* node) { _missileIcons = node; }
     void setScoreLabels(cocos2d::Label* score, cocos2d::Label* callout) { _scoreLabel = score; _calloutLabel = callout; }
 
@@ -105,6 +105,34 @@ private:
         std::vector<cocos2d::Vec2> dirs;
     };
 
+    struct Lance {
+        cocos2d::Vec2 pos, prev, vel;
+        float flown = 0.0f;
+        bool live = false;
+        std::vector<cocos2d::Vec2> trail; // recent positions, for the fading streak
+    };
+    Lance _lance;
+    int _markId = 0;          // the marked raider id; 0 when none
+    float _markLeft = 0.0f;   // seconds left on the mark
+    struct Arc { cocos2d::Vec2 a, b; float start, life; bool main; };
+    std::vector<Arc> _arcs;
+    struct Ring { cocos2d::Vec2 pos; float r0, r1, born, life; cocos2d::Color4F col; };
+    std::vector<Ring> _rings;
+    void onQ();
+    void onE();
+    void updateDash(float delta);
+    bool _dashWas = false;
+    float _phaseLeft = 0.0f;   // bolt immunity, seconds
+    float _ghostTimer = 0.0f;
+    float _streakLeft = 0.0f;
+    std::vector<cocos2d::Vec2> _dashPath; // ship positions during the dash, planet-local
+    struct Ghost { cocos2d::Vec2 pos, dir; float born; };
+    std::vector<Ghost> _ghosts;
+    void overload();
+    void updateLance(float delta);
+    void updateMark(float delta);
+    void drawAbilityFx();
+
     cocos2d::Vec2 shipLocal() const;
     void shipHit(const cocos2d::Vec2& from);
     float volumeAt(const cocos2d::Vec2& p, float base) const;
@@ -123,6 +151,7 @@ private:
     void fireAt(const cocos2d::Vec2& from, const cocos2d::Vec2& to, bool aimedAtShip);
     void addScorch(const cocos2d::Vec2& p);
     void impactAt(const cocos2d::Vec2& p);
+    bool hitAlien(size_t idx, const cocos2d::Vec2& at); // one lethal hit; returns true when the raider was erased
     void updateAlien(Alien& a, float delta, const cocos2d::Vec2& ship);
     void drawFleet();
     void markCountryAt(const cocos2d::Vec2& p);
@@ -208,12 +237,23 @@ private:
     void dropAt(const cocos2d::Vec2 &p);
     void updatePickups(float delta);
     void drawPickups();
-    float _empRecharge = 0.0f;         // seconds until the EMP is ready; 0 when ready
+    struct Ability {
+        float cd = 0.0f;     // seconds until ready; 0 when ready
+        float cdMax = 1.0f;  // the cooldown last started, for the sweep
+        float flash = 0.0f;  // seconds left on the ready flash
+        float denied = 0.0f; // seconds left on the denied shake
+    };
+    Ability _ab[4];          // 0 = Q, 1 = W (EMP), 2 = E, 3 = R (missiles)
     float _empAt = -100.0f;            // game time of the last pulse
     cocos2d::Vec2 _empOrigin;          // where the last pulse went off, planet-local
-    cocos2d::Label *_empLabel = nullptr;
+    cocos2d::DrawNode *_abBar = nullptr;
+    cocos2d::Label *_abLabels[4] = {nullptr, nullptr, nullptr, nullptr};
     void triggerEmp();
-    void updateEmpLabel();
+    bool abilityReady(int i);
+    void startCooldown(int i, float s);
+    void reduceCooldowns(float s);
+    void tickAbilities(float delta);
+    void updateAbilityBar();
     void updateMissileLabel();
     void drawEmp();
     void updateScoreHud();
@@ -221,6 +261,9 @@ private:
     float _lockSince = 0.0f;               // game time when the tab's current lock was made
     float _shieldFlash = 0.0f;             // seconds left on the shield ripple
     cocos2d::Vec2 _shieldFlashDir;         // direction from the ship to the last hit
+    struct Drain { int id; float t0; float dur; }; // energy draining from a raider whose mark ran out unused
+    std::vector<Drain> _drains;
+    void repairOneStep();
     bool _alarmArmed = true;               // the mothership alarm can sound again
     std::vector<Chunk> _chunks;
     std::vector<Fireball> _fireballs;

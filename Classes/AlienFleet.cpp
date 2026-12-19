@@ -64,6 +64,19 @@ constexpr size_t kMaxAliens = 20;             // no new raiders spawn once this 
 constexpr int kMothershipHits = 5;            // missile hits that destroy the mothership
 constexpr int kRaider = 0, kScout = 1, kBomber = 2; // raider kinds
 constexpr float kShieldFlashTime = 0.45f;     // seconds the shield ripple lasts
+constexpr float kLanceSpeed = 1400.0f;  // px/s
+constexpr float kLanceHitR = 7.0f;       // px
+constexpr int kChainHops = 3;
+constexpr float kChainReach = 0.3f;      // screen heights per hop
+constexpr float kChainDelay = 0.08f;     // s between chain arcs
+constexpr float kQCooldown = 2.0f;
+constexpr float kQMarkWindow = 4.0f;
+constexpr float kECooldown = 12.0f;
+constexpr float kVaultReach = 12.0f;  // px, raiders this close to the dash path are stunned
+constexpr float kVaultStun = 1.5f;
+constexpr float kPlanetRadius = 950.0f;  // px, Earth
+constexpr float kAbFlash = 0.35f;   // s, ready flash length
+constexpr float kAbDenied = 0.2f;   // s, denied shake length
 constexpr float kMothershipRadius = 18.0f;    // px, missile hit reach for the mothership
 constexpr float kMothershipStandoff = 0.8f;   // screens the mothership holds from the ship, inside bolt range
 }
@@ -405,6 +418,9 @@ void AlienFleet::updateDoom(float delta)
 // The ship takes one hit: the shield absorbs it, or if it is already down the ship explodes and the game ends.
 void AlienFleet::shipHit(const Vec2 &from)
 {
+    if (_phaseLeft > 0.0f) {
+        return;
+    }
     if (_gameOver || _shipDead) {
         return;
     }
@@ -460,6 +476,14 @@ void AlienFleet::update(float delta)
         if (_deathT >= kBlastLife) {
             // The explosion has played out, so the game ends now.
             _gameOver = true;
+            if (_abBar) {
+                _abBar->setVisible(false);
+            }
+            for (Label *l : _abLabels) {
+                if (l) {
+                    l->setVisible(false);
+                }
+            }
             Director::getInstance()->pause();
             auto label = Label::createWithSystemFont("GAME OVER", "Arial", 64);
             label->setPosition(Director::getInstance()->getVisibleOrigin() + Director::getInstance()->getVisibleSize() * 0.5f);
@@ -473,9 +497,7 @@ void AlienFleet::update(float delta)
             _missileAmmo = kMissileMagazine;
         }
     }
-    if (_empRecharge > 0.0f) {
-        _empRecharge = std::max(0.0f, _empRecharge - delta);
-    }
+    tickAbilities(delta);
     if (_shieldDown > 0.0f) {
         _shieldDown = std::max(0.0f, _shieldDown - delta);
         if (_shieldDown <= 0.0f) {
@@ -573,7 +595,7 @@ void AlienFleet::update(float delta)
             if (!gone && b.travelled >= maxRange) {
                 gone = true;
             }
-        } else if (b.pos.distance(ship) < 6.0f) {
+        } else if (b.pos.distance(ship) < 6.0f && _phaseLeft <= 0.0f) {
             gone = true; // hit the player's ship, no mark
             shipHit(b.pos - b.vel);
         } else if (!b.aimedAtShip && (b.pos.distance(b.target) < 4.0f || (b.target - prev).dot(b.target - b.pos) <= 0.0f)) {
@@ -601,6 +623,9 @@ void AlienFleet::update(float delta)
     }
     _clock += delta;
     updateMissiles(delta);
+    updateLance(delta);
+    updateMark(delta);
+    updateDash(delta);
     updateBurning(delta);
     updatePickups(delta);
     updateTargeting();
@@ -616,8 +641,7 @@ void AlienFleet::update(float delta)
     updateLockLabel();
     updateShieldLabel();
     updateScoreHud();
-    updateEmpLabel();
-    updateMissileLabel();
+    updateAbilityBar();
 }
 
 // Earth's night side: dark layers over the half facing away from the Sun, softening toward the day-night line.
@@ -682,6 +706,19 @@ void AlienFleet::drawArrows()
     const Size vs = Director::getInstance()->getVisibleSize();
     const Vec2 centre = origin + Vec2(vs.width, vs.height) * 0.5f;
     const float margin = 18.0f;
+    if (_shieldDown > 0.0f && !_gameOver) {
+        // Panic station: a slow red wash creeps in from the screen edges while the shield is down.
+        const float pulse = 0.5f + 0.5f * sinf(_clock * 2.5f);
+        for (int b = 0; b < 3; b++) {
+            const float w = 90.0f - 30.0f * b;
+            const float a = (0.02f + 0.025f * pulse) * (1.0f + 0.5f * b);
+            const Color4F red(0.9f, 0.05f, 0.05f, a);
+            _hudFx->drawSolidRect(origin, Vec2(origin.x + vs.width, origin.y + w), red);
+            _hudFx->drawSolidRect(Vec2(origin.x, origin.y + vs.height - w), origin + vs, red);
+            _hudFx->drawSolidRect(origin, Vec2(origin.x + w, origin.y + vs.height), red);
+            _hudFx->drawSolidRect(Vec2(origin.x + vs.width - w, origin.y), origin + vs, red);
+        }
+    }
     for (const Alien &a : _aliens) {
         const bool tracked = std::find(_tracked.begin(), _tracked.end(), a.id) != _tracked.end();
         if (!tracked || a.mothership) {
@@ -750,6 +787,7 @@ void AlienFleet::registerKill(bool mothership)
 void AlienFleet::awardNearMiss()
 {
     _score += kNearMissPoints;
+    reduceCooldowns(1.0f);
     _callout = "NEAR MISS  +50";
     _calloutAt = _clock;
 }
@@ -768,6 +806,14 @@ void AlienFleet::checkNearMisses(const Vec2 &ship)
     }
     for (Bolt &b : _bolts) {
         const float d = b.pos.distance(ship);
+        if (_phaseLeft > 0.0f) {
+            // Phasing: a bolt that passes close sparks violet, but scores nothing.
+            if (!b.grazed && d < 8.0f) {
+                b.grazed = true;
+                _rings.push_back({ship, 2.0f, 12.0f, _clock, 0.2f, Color4F(0.75f, 0.5f, 1.0f, 1.0f)});
+            }
+            continue;
+        }
         if (!b.grazed && d >= 6.0f && d < kNearMissBolt && (b.pos - ship).dot(b.vel) > 0.0f) {
             b.grazed = true;
             awardNearMiss();
@@ -842,7 +888,8 @@ void AlienFleet::updatePickups(float delta)
                 _shieldHits = 0;
                 break;
             default:
-                _empRecharge = 0.0f;
+                _ab[1].cd = 0.0f;
+                _ab[1].flash = kAbFlash;
                 break;
             }
             AudioEngine::play2d("sfx/generated/lock_beep_high.ogg", false, 0.6f);
@@ -872,19 +919,530 @@ void AlienFleet::drawPickups()
 
 // EMP pulse: raiders within one screen are stunned for 3 s and enemy bolts inside it fizzle out.
 // The mothership is shielded against it. Recharges over 30 s.
-void AlienFleet::triggerEmp()
+static void drawRing(DrawNode *d, const Vec2 &c, float r, const Color4F &col)
 {
-    if (_shipDead || _empRecharge > 0.0f) {
+    const int n = 40;
+    for (int i = 0; i < n; i++) {
+        const float a0 = 6.2832f * i / n;
+        const float a1 = 6.2832f * (i + 1) / n;
+        d->drawSegment(c + Vec2(cosf(a0), sinf(a0)) * r, c + Vec2(cosf(a1), sinf(a1)) * r, 1.5f, col);
+    }
+}
+
+// Ion Harpoon (Q): fires a fast lance along the nose. A raider it strikes is marked for 4 s.
+void AlienFleet::onQ()
+{
+    if (_markId != 0 && _markLeft > 0.0f && indexOfAlien(_markId) >= 0) {
+        overload();
         return;
     }
-    _empRecharge = kEmpRecharge;
-    _empAt = _clock;
+    if (_lance.live || !abilityReady(0)) {
+        return;
+    }
+    const Ship *s = static_cast<const Ship *>(_ship);
+    const Vec2 nose = s->noseDirection();
+    _lance.pos = shipLocal() + nose * 12.0f;
+    _lance.prev = _lance.pos;
+    _lance.vel = nose * kLanceSpeed + s->relativeVel();
+    _lance.flown = 0.0f;
+    _lance.live = true;
+    _lance.trail.clear();
+    AudioEngine::play2d("sfx/generated/ability_lance.ogg", false, 0.6f);
+    _rings.push_back({_lance.pos, 4.0f, 14.0f, _clock, 0.15f, Color4F(0.3f, 0.85f, 1.0f, 1.0f)});
+}
+
+// Overload: the marked raider takes a lightning hit that chains to up to kChainHops nearby raiders.
+void AlienFleet::overload()
+{
+    const int tid = _markId;
+    const int ti = indexOfAlien(tid);
+    _markId = 0;
+    _markLeft = 0.0f;
+    if (ti < 0) {
+        startCooldown(0, kQCooldown);
+        return;
+    }
+    const Vec2 t = _aliens[ti].pos;
+    std::vector<int> chain;
+    std::vector<Vec2> chainPos;
+    Vec2 last = t;
+    for (int hop = 0; hop < kChainHops; hop++) {
+        int pick = -1;
+        float best = 1.0e9f;
+        for (const Alien &a : _aliens) {
+            if (a.mothership || a.id == tid || std::find(chain.begin(), chain.end(), a.id) != chain.end()) {
+                continue;
+            }
+            const float d = a.pos.distance(last);
+            if (d < kChainReach * _screenH && d < best) {
+                best = d;
+                pick = a.id;
+            }
+        }
+        if (pick < 0) {
+            break;
+        }
+        const Vec2 p = _aliens[indexOfAlien(pick)].pos;
+        chain.push_back(pick);
+        chainPos.push_back(p);
+        last = p;
+    }
+    const float now = _clock;
+    _arcs.push_back({shipLocal(), t, now, 0.25f, true});
+    Vec2 from = t;
+    for (size_t k = 0; k < chainPos.size(); k++) {
+        _arcs.push_back({from, chainPos[k], now + (k + 1) * kChainDelay, 0.2f, false});
+        from = chainPos[k];
+    }
+    for (int id : chain) {
+        const int idx = indexOfAlien(id);
+        if (idx >= 0) {
+            _aliens[idx].burn = kAlienBurnTime;
+            _aliens[idx].stun = 1.5f;
+            _score += 25;
+        }
+    }
+    const int ta = indexOfAlien(tid);
+    if (ta >= 0 && !_aliens[ta].mothership) {
+        _rings.push_back({t, 6.0f, 30.0f, now, 0.3f, Color4F(1.0f, 0.9f, 0.5f, 1.0f)});
+    }
+    hitAlien((size_t)ta, t);
+    static char overBuf[16];
+    snprintf(overBuf, sizeof(overBuf), "OVERLOAD x%d", (int)chain.size());
+    _callout = chain.empty() ? "OVERLOAD" : overBuf;
+    _calloutAt = now;
+    AudioEngine::play2d("sfx/generated/overload_zap.ogg", false, 0.8f);
+    startCooldown(0, kQCooldown);
+}
+
+// Moves the lance, tests it against raiders along its path, and removes finished arcs and rings.
+void AlienFleet::updateLance(float delta)
+{
+    const float now = _clock;
+    for (size_t i = 0; i < _arcs.size();) {
+        if (now - _arcs[i].start >= _arcs[i].life) {
+            _arcs[i] = _arcs.back();
+            _arcs.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    for (size_t i = 0; i < _rings.size();) {
+        if (now - _rings[i].born >= _rings[i].life) {
+            _rings[i] = _rings.back();
+            _rings.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    if (!_lance.live) {
+        return;
+    }
+    _lance.prev = _lance.pos;
+    _lance.trail.push_back(_lance.prev);
+    if (_lance.trail.size() > 6) {
+        _lance.trail.erase(_lance.trail.begin());
+    }
+    const Vec2 step = _lance.vel * delta;
+    _lance.pos += step;
+    _lance.flown += step.length();
+    // Swept test: the closest point on this frame's path to each raider, so the lance can't tunnel through.
+    const Vec2 seg = _lance.pos - _lance.prev;
+    const float l2 = seg.lengthSquared();
+    int best = -1;
+    float bestT = 2.0f;
+    for (size_t i = 0; i < _aliens.size(); i++) {
+        const Alien &a = _aliens[i];
+        const float t = l2 > 0.0f ? std::max(0.0f, std::min(1.0f, (a.pos - _lance.prev).dot(seg) / l2)) : 0.0f;
+        const Vec2 c = _lance.prev + seg * t;
+        const float reach = a.mothership ? kMothershipRadius : kLanceHitR;
+        if (c.distance(a.pos) < reach && t < bestT) {
+            best = (int)i;
+            bestT = t;
+        }
+    }
+    if (best >= 0) {
+        _markId = _aliens[best].id;
+        _markLeft = kQMarkWindow;
+        _aliens[best].vel *= 0.4f;
+        AudioEngine::play2d("sfx/generated/ion_mark.ogg", false, volumeAt(_lance.pos, 0.7f));
+        _rings.push_back({_lance.pos, 0.0f, 16.0f, now, 0.2f, Color4F(0.3f, 0.85f, 1.0f, 1.0f)});
+        _lance.live = false;
+        return;
+    }
+    // The lance passes through Earth and only ends once it has flown a screen.
+    if (_lance.flown > _screenH) {
+        _lance.live = false;
+        startCooldown(0, kQCooldown);
+    }
+}
+
+// One repair step: the fire goes out first, then the shield comes back to one hit left, then to full.
+void AlienFleet::repairOneStep()
+{
+    if (_shipDead) {
+        return;
+    }
+    if (_shipBurn > 0.0f) {
+        _shipBurn = 0.0f;
+    } else if (_shieldDown > 0.0f) {
+        _shieldDown = 0.0f;
+        _shieldHits = kShieldHits - 1;
+    } else if (_shieldHits > 0) {
+        _shieldHits = 0;
+    }
+}
+
+// The mark runs out after kQMarkWindow. Unused, it leaves Q ready after 2 s and drains the raider into the ship.
+void AlienFleet::updateMark(float delta)
+{
+    if (_markId == 0) {
+        return;
+    }
+    _markLeft -= delta;
+    // The mark breaks at once if the ship drifts too far from the raider. Only a timeout with the raider in range drains it.
+    const int idx = indexOfAlien(_markId);
+    const bool inRange = idx >= 0 && _aliens[idx].pos.distance(shipLocal()) <= 2.0f * _screenH;
+    if (_markLeft <= 0.0f || !inRange) {
+        if (_markLeft <= 0.0f && inRange) {
+            _drains.push_back({_markId, _clock, 0.8f});
+            repairOneStep();
+        }
+        _markId = 0;
+        _markLeft = 0.0f;
+        startCooldown(0, kQCooldown);
+    }
+}
+
+// Warp Vault (E): a 180 px dash along the nose. Bolts pass through for 0.35 s. Raiders next to the path are stunned on landing.
+void AlienFleet::onE()
+{
+    if (_shipDead || _gameOver || _doomStarted || !abilityReady(2)) {
+        return;
+    }
+    Ship *s = static_cast<Ship *>(_ship);
+    s->startDash();
+    startCooldown(2, kECooldown);
+    _phaseLeft = 0.35f;
+    _dashPath.clear();
+    _dashPath.push_back(shipLocal());
+    _ghostTimer = 0.0f;
+    _streakLeft = 0.15f;
+    AudioEngine::play2d("sfx/generated/warp_vault.ogg", false, 0.7f);
+    _rings.push_back({shipLocal(), 4.0f, 20.0f, _clock, 0.25f, Color4F(0.75f, 0.5f, 1.0f, 1.0f)});
+}
+
+// Tracks the dash: the path, the ghosts, the phase timer, and the stun when the dash lands.
+void AlienFleet::updateDash(float delta)
+{
+    _phaseLeft = std::max(0.0f, _phaseLeft - delta);
+    _streakLeft = std::max(0.0f, _streakLeft - delta);
+    for (size_t i = 0; i < _ghosts.size();) {
+        if (_clock - _ghosts[i].born >= 0.3f) {
+            _ghosts[i] = _ghosts.back();
+            _ghosts.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    Ship *s = static_cast<Ship *>(_ship);
+    const bool dashNow = s->dashing();
+    if (dashNow) {
+        _streakLeft = 0.15f;
+        _dashPath.push_back(shipLocal());
+        _ghostTimer -= delta;
+        if (_ghostTimer <= 0.0f) {
+            _ghostTimer = 0.025f;
+            _ghosts.push_back({shipLocal(), s->noseDirection(), _clock});
+        }
+    }
+    if (_dashWas && !dashNow) {
+        const Vec2 end = shipLocal();
+        _dashPath.push_back(end);
+        for (Alien &a : _aliens) {
+            if (a.mothership) {
+                continue;
+            }
+            bool hit = false;
+            for (size_t k = 1; k < _dashPath.size() && !hit; k++) {
+                const Vec2 p0 = _dashPath[k - 1];
+                const Vec2 seg = _dashPath[k] - p0;
+                const float l2 = seg.lengthSquared();
+                const float t = l2 > 0.0f ? std::max(0.0f, std::min(1.0f, (a.pos - p0).dot(seg) / l2)) : 0.0f;
+                hit = (p0 + seg * t).distance(a.pos) < kVaultReach;
+            }
+            if (hit) {
+                a.stun = kVaultStun;
+                if (a.id == _markId) {
+                    _markLeft = kQMarkWindow;
+                    _callout = "VAULT STRIKE";
+                    _calloutAt = _clock;
+                }
+            }
+        }
+        _rings.push_back({end, 4.0f, 24.0f, _clock, 0.3f, Color4F(0.75f, 0.5f, 1.0f, 1.0f)});
+    }
+    _dashWas = dashNow;
+}
+
+// Cooldown helpers. A slot that is not ready refuses the key and shakes.
+bool AlienFleet::abilityReady(int i)
+{
+    if (_ab[i].cd <= 0.0f) {
+        return true;
+    }
+    _ab[i].denied = kAbDenied;
+    AudioEngine::play2d("sfx/generated/ability_denied.ogg", false, 0.4f);
+    return false;
+}
+
+void AlienFleet::startCooldown(int i, float s)
+{
+    _ab[i].cd = s;
+    _ab[i].cdMax = s;
+}
+
+// Takes s seconds off the Q, W and E cooldowns. A cooldown that runs out chimes and flashes like a normal ready.
+void AlienFleet::reduceCooldowns(float s)
+{
+    for (int i = 0; i < 3; i++) {
+        Ability &ab = _ab[i];
+        if (ab.cd > 0.0f) {
+            ab.cd -= s;
+            if (ab.cd <= 0.0f) {
+                ab.cd = 0.0f;
+                ab.flash = kAbFlash;
+                AudioEngine::play2d("sfx/generated/ability_ready.ogg", false, 0.35f);
+            }
+        }
+    }
+}
+
+// Counts cooldowns and flashes down. A slot that becomes ready plays its chime and flashes.
+void AlienFleet::tickAbilities(float delta)
+{
+    for (int i = 0; i < 4; i++) {
+        Ability &ab = _ab[i];
+        if (i < 3 && ab.cd > 0.0f) {
+            ab.cd -= delta;
+            if (ab.cd <= 0.0f) {
+                ab.cd = 0.0f;
+                ab.flash = kAbFlash;
+                AudioEngine::play2d("sfx/generated/ability_ready.ogg", false, 0.35f);
+            }
+        }
+        ab.flash = std::max(0.0f, ab.flash - delta);
+        ab.denied = std::max(0.0f, ab.denied - delta);
+    }
+}
+
+// Ability bar: three slots above the console. Each shows its glyph, a clockwise cooldown sweep, a border
+// that flashes when ready, and a countdown label. Denied presses shake the slot.
+void AlienFleet::updateAbilityBar()
+{
+    if (!_abBar) {
+        return;
+    }
+    _abBar->clear();
+    const bool show = !_shipDead && !_gameOver;
+    _abBar->setVisible(show);
+    static const Color4F kCols[4] = {Color4F(0.35f, 0.85f, 1.0f, 1.0f), Color4F(0.7f, 0.8f, 1.0f, 1.0f),
+                                     Color4F(0.75f, 0.5f, 1.0f, 1.0f), Color4F(1.0f, 0.86f, 0.55f, 1.0f)};
+    const float h = 13.0f;
+    _ab[3].cd = _missileReload;
+    _ab[3].cdMax = kMissileReload;
+    for (int i = 0; i < 4; i++) {
+        const Ability &ab = _ab[i];
+        const bool ready = ab.cd <= 0.0f;
+        const bool recast = i == 0 && _markId != 0 && _markLeft > 0.0f;
+        const Color4F gold(1.0f, 0.8f, 0.25f, 1.0f);
+        if (_abLabels[i]) {
+            if (recast && show) {
+                char mb[16];
+                snprintf(mb, sizeof(mb), "%.1f", _markLeft);
+                _abLabels[i]->setString(mb);
+                _abLabels[i]->setColor(Color3B(255, 204, 64));
+                _abLabels[i]->setVisible(true);
+            } else if (i == 3 && show && ready) {
+                char ammoBuf[8];
+                snprintf(ammoBuf, sizeof(ammoBuf), "%d", _missileAmmo);
+                _abLabels[i]->setString(ammoBuf);
+                _abLabels[i]->setColor(Color3B(255, 255, 255));
+                _abLabels[i]->setVisible(true);
+            } else if (ready || !show) {
+                _abLabels[i]->setVisible(false);
+            } else {
+                char buf[16];
+                if (ab.cd >= 1.0f) {
+                    snprintf(buf, sizeof(buf), "%d", (int)ceilf(ab.cd));
+                } else {
+                    snprintf(buf, sizeof(buf), "%.1f", ab.cd);
+                }
+                _abLabels[i]->setString(buf);
+                _abLabels[i]->setVisible(true);
+            }
+        }
+        if (!show) {
+            continue;
+        }
+        const float sx = -51.0f + 34.0f * i;
+        const float shake = ab.denied > 0.0f ? 2.0f * sinf(3.14159265f * ab.denied / kAbDenied) : 0.0f;
+        const Vec2 c(sx + shake, 0.0f);
+        const Color4F col = kCols[i];
+        _abBar->drawSolidRect(c - Vec2(h, h), c + Vec2(h, h), Color4F(0.03f, 0.08f, 0.12f, 0.85f));
+        const Color4F glyph(col.r, col.g, col.b, ready ? 1.0f : 0.35f);
+        if (i == 0 && recast) {
+            // Overload is armed: a gold lightning zigzag replaces the harpoon.
+            const Vec2 z[4] = {Vec2(0.0f, 7.0f), Vec2(-3.0f, 1.0f), Vec2(2.0f, 1.0f), Vec2(-1.0f, -7.0f)};
+            for (int k = 0; k < 3; k++) {
+                _abBar->drawLine(c + z[k], c + z[k + 1], gold);
+            }
+        } else if (i == 0) {
+            // Ion Harpoon: a shaft with an arrowhead and a barb.
+            _abBar->drawLine(c + Vec2(-7.0f, -7.0f), c + Vec2(6.0f, 6.0f), glyph);
+            _abBar->drawTriangle(c + Vec2(6.0f, 6.0f), c + Vec2(2.0f, 6.0f), c + Vec2(6.0f, 2.0f), glyph);
+            _abBar->drawLine(c + Vec2(2.0f, 2.0f), c + Vec2(-1.0f, 5.0f), glyph);
+        } else if (i == 1) {
+            // Nova: a dot with two rings.
+            _abBar->drawSolidRect(c - Vec2(1.0f, 1.0f), c + Vec2(1.0f, 1.0f), glyph);
+            drawRing(_abBar, c, 4.0f, glyph);
+            drawRing(_abBar, c, 8.0f, glyph);
+        } else if (i == 2) {
+            // Warp Vault: two forward chevrons.
+            for (float x : {-4.0f, 2.0f}) {
+                _abBar->drawLine(c + Vec2(x - 2.0f, -4.0f), c + Vec2(x + 2.0f, 0.0f), glyph);
+                _abBar->drawLine(c + Vec2(x + 2.0f, 0.0f), c + Vec2(x - 2.0f, 4.0f), glyph);
+            }
+        }
+        if (i == 3) {
+            // Missiles: a small rocket with a nose cone.
+            _abBar->drawSolidRect(c + Vec2(-2.0f, -6.0f), c + Vec2(2.0f, 4.0f), glyph);
+            _abBar->drawTriangle(c + Vec2(-2.0f, 4.0f), c + Vec2(2.0f, 4.0f), c + Vec2(0.0f, 8.0f), glyph);
+            // Magazine: one segment per round along the top inside edge. Spent rounds stay dark.
+            for (int m = 0; m < kMissileMagazine; m++) {
+                const float x0 = -9.5f + 4.0f * m;
+                const bool loaded = m < _missileAmmo && _missileReload <= 0.0f;
+                const Color4F seg = loaded ? Color4F(1.0f, 0.86f, 0.55f, 1.0f) : Color4F(0.25f, 0.25f, 0.28f, 0.6f);
+                _abBar->drawSolidRect(c + Vec2(x0, 9.5f), c + Vec2(x0 + 3.0f, 11.5f), seg);
+            }
+        }
+        // Cooldown sweep: a dark wedge from 12 o'clock, clockwise, covering the time left.
+        if (!ready && ab.cdMax > 0.0f) {
+            const float f = std::min(1.0f, ab.cd / ab.cdMax);
+            const float span = 360.0f * f;
+            auto edge = [&](float deg) {
+                const float r = deg * 3.14159265f / 180.0f;
+                const Vec2 d(cosf(r), sinf(r));
+                const float m = std::max(fabsf(d.x), fabsf(d.y));
+                return c + d * (h / m);
+            };
+            const Color4F dark(0.0f, 0.0f, 0.0f, 0.6f);
+            Vec2 prev = edge(90.0f);
+            for (float t = 6.0f; ; t += 6.0f) {
+                const float tt = std::min(t, span);
+                const Vec2 cur = edge(90.0f - tt);
+                _abBar->drawTriangle(c, prev, cur, dark);
+                prev = cur;
+                if (tt >= span) {
+                    break;
+                }
+            }
+        }
+        // Border: flashes white and grows outwards when ready, turns red when denied.
+        Color4F border(col.r, col.g, col.b, ready ? 0.9f : 0.5f);
+        if (ab.denied > 0.0f) {
+            border = Color4F(1.0f, 0.25f, 0.2f, 1.0f);
+        }
+        if (ab.flash > 0.0f) {
+            const float k = ab.flash / kAbFlash;
+            border = Color4F(col.r + (1.0f - col.r) * k, col.g + (1.0f - col.g) * k, col.b + (1.0f - col.b) * k, 1.0f);
+            const float g = h + 6.0f * (1.0f - k);
+            _abBar->drawRect(c - Vec2(g, g), c + Vec2(g, g), Color4F(col.r, col.g, col.b, 0.8f * k));
+        }
+        if (recast) {
+            // Gold border, 2 px, and a perimeter bar for the mark time left. It starts at the top centre and runs clockwise.
+            border = gold;
+            _abBar->drawRect(c - Vec2(h - 1.0f, h - 1.0f), c + Vec2(h - 1.0f, h - 1.0f), gold);
+            auto perim = [h](float d) {
+                if (d <= h) {
+                    return Vec2(d, h);
+                }
+                d -= h;
+                if (d <= 2.0f * h) {
+                    return Vec2(h, h - d);
+                }
+                d -= 2.0f * h;
+                if (d <= 2.0f * h) {
+                    return Vec2(h - d, -h);
+                }
+                d -= 2.0f * h;
+                if (d <= 2.0f * h) {
+                    return Vec2(-h, -h + d);
+                }
+                d -= 2.0f * h;
+                return Vec2(-h + d, h);
+            };
+            const bool blinkOff = _markLeft <= 1.0f && fmodf(_clock * 8.0f, 1.0f) < 0.5f;
+            const float len = 8.0f * h * std::min(1.0f, _markLeft / kQMarkWindow);
+            if (!blinkOff && len > 0.0f) {
+                Vec2 prev = perim(0.0f);
+                for (float d = 2.0f; ; d += 2.0f) {
+                    const float dd = std::min(d, len);
+                    const Vec2 p = perim(dd);
+                    _abBar->drawLine(c + prev, c + p, gold);
+                    prev = p;
+                    if (dd >= len) {
+                        break;
+                    }
+                }
+            }
+        }
+        _abBar->drawRect(c - Vec2(h, h), c + Vec2(h, h), border);
+    }
+}
+
+void AlienFleet::triggerEmp()
+{
+    if (_shipDead || !abilityReady(1)) {
+        return;
+    }
+    // Burning: the pulse is a foam burst that puts the fire out and leaves enemies alone.
+    const bool extinguish = _shipBurn > 0.0f;
+    startCooldown(1, kEmpRecharge);
+    _shipBurn = 0.0f;
     _empOrigin = shipLocal();
+    if (extinguish) {
+        _rings.push_back({_empOrigin, 4.0f, 60.0f, _clock, 0.5f, Color4F(0.6f, 0.95f, 1.0f, 1.0f)});
+        _rings.push_back({_empOrigin, 4.0f, 36.0f, _clock, 0.35f, Color4F(1.0f, 1.0f, 1.0f, 1.0f)});
+        _callout = "FIRE OUT";
+        _calloutAt = _clock;
+        AudioEngine::play2d("sfx/generated/ability_ready.ogg", false, 0.6f);
+        return;
+    }
+    _empAt = _clock;
     const float radius = kEmpRadius * _screenH;
+    int stunned = 0;
+    bool frozen = false;
     for (Alien &a : _aliens) {
         if (!a.mothership && a.pos.distance(_empOrigin) < radius) {
-            a.stun = kEmpStun;
+            stunned++;
+            if (_markId != 0 && a.id == _markId) {
+                a.stun = 6.0f;
+                _markLeft = kQMarkWindow;
+                frozen = true;
+            } else {
+                a.stun = kEmpStun;
+            }
         }
+    }
+    if (frozen) {
+        _callout = "FROZEN";
+        _calloutAt = _clock;
+    } else if (stunned >= 3) {
+        static char novaBuf[16];
+        snprintf(novaBuf, sizeof(novaBuf), "NOVA x%d", stunned);
+        _callout = novaBuf;
+        _calloutAt = _clock;
     }
     for (size_t i = 0; i < _bolts.size();) {
         if (_bolts[i].pos.distance(_empOrigin) < radius) {
@@ -895,6 +1453,7 @@ void AlienFleet::triggerEmp()
         }
     }
     AudioEngine::play2d("sfx/generated/emp_pulse.ogg", false, 0.7f);
+    AudioEngine::play2d("sfx/generated/nova_shimmer.ogg", false, 0.5f);
 }
 
 // One small missile icon centred on cx, pointing up the console.
@@ -929,61 +1488,191 @@ void AlienFleet::updateMissileLabel()
     }
 }
 
-// EMP status on the console: READY, or the seconds left to recharge.
-void AlienFleet::updateEmpLabel()
+// The pulse ring expanding from the ship, and electric arcs crackling around stunned raiders.
+// Jagged electric line from a to b. The seed picks the kinks, so the same seed always looks the same.
+static void drawJagged(DrawNode *d, const Vec2 &a, const Vec2 &b, float amp, float width, const Color4F &col, float seed)
 {
-    if (!_empLabel) {
-        return;
-    }
-    if (_shipDead) {
-        _empLabel->setVisible(false);
-        return;
-    }
-    _empLabel->setVisible(true);
-    if (_empRecharge <= 0.0f) {
-        _empLabel->setString("EMP READY  [Q]");
-        _empLabel->setColor(Color3B(140, 245, 255));
-    } else {
-        char buf[32];
-        snprintf(buf, sizeof(buf), "EMP  %d S", (int)ceilf(_empRecharge));
-        _empLabel->setString(buf);
-        _empLabel->setColor(Color3B(120, 140, 150));
+    const int n = 12;
+    const Vec2 dir = b - a;
+    const float len = dir.length();
+    const Vec2 perp = len > 0.0f ? Vec2(-dir.y, dir.x) / len : Vec2(0.0f, 1.0f);
+    Vec2 prev = a;
+    for (int i = 1; i <= n; i++) {
+        Vec2 p = a + dir * (float(i) / n);
+        if (i < n) {
+            float j = sinf(seed * 12.9898f + i * 78.233f) * 43758.5453f;
+            j -= floorf(j);
+            p += perp * ((j * 2.0f - 1.0f) * amp);
+        }
+        d->drawSegment(prev, p, width, col);
+        prev = p;
     }
 }
 
-// The pulse ring expanding from the ship, and electric arcs crackling around stunned raiders.
+// Nova Pulse (W): a flash, a three-ring wavefront with a wash, lightning spokes and an echo ring.
+// Stunned raiders also get a jagged crackle and three orbiting dots.
 void AlienFleet::drawEmp()
 {
-    const float radius = kEmpRadius * _screenH;
-    const float age = _clock - _empAt;
-    if (age < 0.6f) {
-        const float t = age / 0.6f;
-        const float r = radius * (1.0f - (1.0f - t) * (1.0f - t)); // races out, then eases to full size
-        const float fade = 1.0f - t;
-        _fx->drawCircle(_empOrigin, r, 0.0f, 96, false, Color4F(0.5f, 0.85f, 1.0f, 0.8f * fade));
-        _fx->drawCircle(_empOrigin, r * 0.85f, 0.0f, 96, false, Color4F(0.7f, 0.95f, 1.0f, 0.4f * fade));
-        if (age < 0.12f) {
-            _fx->drawDot(_empOrigin, 18.0f * (1.0f - age / 0.12f), Color4F(0.8f, 0.95f, 1.0f, 0.6f));
+    const float R = kEmpRadius * _screenH;
+    const float k = _clock - _empAt;
+    if (k >= 0.0f && k < 0.08f) {
+        _fx->drawDot(_empOrigin, 30.0f, Color4F(1.0f, 1.0f, 1.0f, 1.0f - k / 0.08f));
+    }
+    if (k >= 0.0f && k < 0.5f) {
+        const float t = k / 0.5f;
+        const float r = R * (1.0f - powf(1.0f - t, 3.0f));
+        const float a = 1.0f - t;
+        _fx->drawDot(_empOrigin, r, Color4F(0.5f, 0.65f, 1.0f, 0.08f * a));
+        _fx->drawCircle(_empOrigin, r, 0.0f, 64, false, Color4F(0.7f, 0.8f, 1.0f, 0.9f * a));
+        _fx->drawCircle(_empOrigin, r - 6.0f, 0.0f, 64, false, Color4F(0.7f, 0.8f, 1.0f, 0.5f * a));
+        _fx->drawCircle(_empOrigin, r - 14.0f, 0.0f, 64, false, Color4F(0.7f, 0.8f, 1.0f, 0.25f * a));
+    }
+    if (k >= 0.0f && k < 0.3f) {
+        // Eight spokes, rotated by a fixed offset chosen when the pulse fired.
+        const float off = fmodf(_empAt * 2.3f, 0.785f);
+        for (int i = 0; i < 8; i++) {
+            const float ang = off + i * 0.785f;
+            const Vec2 dir(cosf(ang), sinf(ang));
+            drawJagged(_fx, _empOrigin, _empOrigin + dir * R, 0.012f * R, 1.0f,
+                       Color4F(0.75f, 0.9f, 1.0f, 1.0f - k / 0.3f), (float)i + _empAt);
         }
+    }
+    if (k >= 0.25f && k < 0.8f) {
+        const float t = (k - 0.25f) / 0.55f;
+        const float r = R * (1.0f - powf(1.0f - t, 3.0f));
+        _fx->drawCircle(_empOrigin, r, 0.0f, 96, false, Color4F(0.7f, 0.85f, 1.0f, 0.35f * (1.0f - t)));
     }
     for (const Alien &al : _aliens) {
         if (al.stun <= 0.0f) {
             continue;
         }
-        // Three jagged arcs, reshuffled 20 times a second, fading over the last half second of the stun.
-        const float fade = std::min(1.0f, al.stun / 0.5f);
-        for (int k = 0; k < 3; k++) {
-            const float seed = al.id * 1.7f + k * 2.1f + floorf(_clock * 20.0f) * 0.9f;
+        // Electric crackle, reshuffled 20 times a second, and three dots orbiting at 9 px. Both fade in the last 0.3 s.
+        const float fade = std::min(1.0f, al.stun / 0.3f);
+        for (int c = 0; c < 2; c++) {
+            const float seed = al.id * 1.7f + c * 2.1f + floorf(_clock * 20.0f) * 0.9f;
             const float a0 = fmodf(seed * 3.3f, 6.2832f);
-            Vec2 p = al.pos + Vec2(cosf(a0), sinf(a0)) * 8.0f;
-            for (int s = 0; s < 3; s++) {
-                const float a1 = a0 + 0.5f * (s + 1);
-                const float rr = 7.0f + 3.0f * sinf(seed * 5.0f + s * 2.3f);
-                const Vec2 q = al.pos + Vec2(cosf(a1), sinf(a1)) * rr;
-                _fx->drawSegment(p, q, 0.5f, Color4F(0.55f, 0.85f, 1.0f, 0.8f * fade));
-                p = q;
+            const Vec2 p0 = al.pos + Vec2(cosf(a0), sinf(a0)) * 8.0f;
+            const Vec2 p1 = p0 + Vec2(cosf(a0 + 1.2f), sinf(a0 + 1.2f)) * 6.0f;
+            drawJagged(_fx, p0, p1, 1.5f, 0.5f, Color4F(0.55f, 0.85f, 1.0f, 0.8f * fade), seed);
+        }
+        for (int o = 0; o < 3; o++) {
+            const float a = _clock * 6.2832f + o * 2.0944f;
+            _fx->drawDot(al.pos + Vec2(cosf(a), sinf(a)) * 9.0f, 1.5f, Color4F(0.7f, 0.9f, 1.0f, 0.9f * fade));
+        }
+    }
+}
+
+// Ability visuals: the harpoon lance, the gold mark reticle, Overload arcs and the expanding rings.
+void AlienFleet::drawAbilityFx()
+{
+    const float now = _clock;
+    // Energy draining from a raider whose mark ran out: purple beads stream from it into the ship.
+    for (size_t i = 0; i < _drains.size();) {
+        const Drain d = _drains[i];
+        const float age = now - d.t0;
+        if (age >= d.dur) {
+            _drains[i] = _drains.back();
+            _drains.pop_back();
+            continue;
+        }
+        const int ai = indexOfAlien(d.id);
+        if (ai >= 0) {
+            const Vec2 from = _aliens[ai].pos;
+            const Vec2 to = shipLocal();
+            const float fade = 1.0f - age / d.dur;
+            _fx->drawSegment(from, to, 1.0f, Color4F(0.6f, 0.4f, 1.0f, 0.35f * fade));
+            for (int k = 0; k < 5; k++) {
+                const float f = fmodf(age * 2.0f + k / 5.0f, 1.0f);
+                _fx->drawSolidCircle(from + (to - from) * f, 2.5f, 0.0f, 8, Color4F(0.85f, 0.65f, 1.0f, fade));
             }
         }
+        i++;
+    }
+    if (_lance.live) {
+        const Vec2 dir = _lance.vel.getNormalized();
+        _fx->drawSegment(_lance.pos - dir * 22.0f, _lance.pos, 3.0f, Color4F(0.3f, 0.85f, 1.0f, 0.45f));
+        _fx->drawSegment(_lance.pos - dir * 14.0f, _lance.pos, 1.0f, Color4F(1.0f, 1.0f, 1.0f, 1.0f));
+        const size_t n = _lance.trail.size();
+        for (size_t i = 1; i < n; i++) {
+            const float a = 0.5f * (float)i / (float)n;
+            _fx->drawSegment(_lance.trail[i - 1], _lance.trail[i], 1.0f, Color4F(0.5f, 0.9f, 1.0f, a));
+        }
+        if (n > 0) {
+            _fx->drawSegment(_lance.trail[n - 1], _lance.pos, 1.0f, Color4F(0.5f, 0.9f, 1.0f, 0.5f));
+        }
+    }
+    const int mi = _markId != 0 ? indexOfAlien(_markId) : -1;
+    if (mi >= 0) {
+        const Vec2 c = _aliens[mi].pos;
+        const float hz = _markLeft <= 1.0f ? 10.0f : 4.0f;
+        const float alpha = 0.8f + 0.2f * sinf(now * 6.2832f * hz);
+        const Color4F gold(1.0f, 0.8f, 0.25f, alpha);
+        for (int i = 0; i < 3; i++) {
+            const float a = now * 3.14159265f + i * 2.0944f;
+            const Vec2 apex = c + Vec2(cosf(a), sinf(a)) * 14.0f;
+            const Vec2 l = c + Vec2(cosf(a - 0.35f), sinf(a - 0.35f)) * 9.0f;
+            const Vec2 r = c + Vec2(cosf(a + 0.35f), sinf(a + 0.35f)) * 9.0f;
+            _fx->drawSegment(l, apex, 0.6f, gold);
+            _fx->drawSegment(r, apex, 0.6f, gold);
+        }
+        // Time left on the mark, as an arc that shrinks clockwise.
+        const float frac = std::min(1.0f, _markLeft / kQMarkWindow);
+        const int steps = 24;
+        Vec2 prev = c + Vec2(0.0f, 17.0f);
+        for (int s = 1; s <= steps * frac; s++) {
+            const float a = 1.5708f - 6.2832f * frac * (float)s / (float)(steps * frac + 1e-3f);
+            const Vec2 p = c + Vec2(cosf(a), sinf(a)) * 17.0f;
+            _fx->drawSegment(prev, p, 0.5f, Color4F(1.0f, 0.8f, 0.25f, 0.5f));
+            prev = p;
+        }
+    }
+    for (size_t i = 0; i < _arcs.size(); i++) {
+        const Arc &ar = _arcs[i];
+        const float age = now - ar.start;
+        if (age < 0.0f || age >= ar.life) {
+            continue;
+        }
+        const float alpha = 1.0f - std::max(0.0f, (age - (ar.life - 0.1f)) / 0.1f);
+        const float amp = ar.main ? 5.0f : 3.0f;
+        const float seed = (float)((int)(now / 0.03f) + (int)i * 17);
+        drawJagged(_fx, ar.a, ar.b, amp, ar.main ? 3.0f : 2.0f, Color4F(0.5f, 0.8f, 1.0f, 0.5f * alpha), seed);
+        drawJagged(_fx, ar.a, ar.b, amp, 1.0f, Color4F(1.0f, 1.0f, 1.0f, alpha), seed);
+        if (age < 0.05f) {
+            _fx->drawDot(ar.b, 5.0f, Color4F(1.0f, 1.0f, 1.0f, 1.0f));
+        }
+    }
+    // Warp Vault: ghosts, violet streak along the dash path, and the phase shimmer.
+    for (const Ghost &g : _ghosts) {
+        const float age = now - g.born;
+        if (age < 0.0f || age >= 0.3f) {
+            continue;
+        }
+        const Vec2 side(-g.dir.y, g.dir.x);
+        const Vec2 nose = g.pos + g.dir * 8.0f;
+        const Vec2 l = g.pos - g.dir * 4.0f - side * 3.0f;
+        const Vec2 r = g.pos - g.dir * 4.0f + side * 3.0f;
+        const Color4F gc(0.75f, 0.5f, 1.0f, 0.7f * (1.0f - age / 0.3f));
+        _fx->drawSegment(nose, l, 0.6f, gc);
+        _fx->drawSegment(nose, r, 0.6f, gc);
+        _fx->drawSegment(l, r, 0.6f, gc);
+    }
+    if (_streakLeft > 0.0f && _dashPath.size() > 1) {
+        const float a = 0.6f * std::min(1.0f, _streakLeft / 0.15f);
+        for (size_t k = 1; k < _dashPath.size(); k++) {
+            _fx->drawSegment(_dashPath[k - 1], _dashPath[k], 2.0f, Color4F(0.75f, 0.5f, 1.0f, a));
+        }
+    }
+    if (_phaseLeft > 0.0f) {
+        const float pr = 10.0f + 1.5f * sinf(now * 60.0f);
+        _fx->drawCircle(shipLocal(), pr, 0.0f, 32, false, Color4F(0.75f, 0.5f, 1.0f, 0.5f));
+    }
+    for (const Ring &rg : _rings) {
+        const float k = (now - rg.born) / rg.life;
+        if (k < 0.0f || k >= 1.0f) {
+            continue;
+        }
+        const float r = rg.r0 + (rg.r1 - rg.r0) * k;
+        _fx->drawCircle(rg.pos, r, 0.0f, 48, false, Color4F(rg.col.r, rg.col.g, rg.col.b, rg.col.a * (1.0f - k)));
     }
 }
 
@@ -1269,7 +1958,7 @@ void AlienFleet::onKey(EventKeyboard::KeyCode key)
     if (_doomStarted || _gameOver) {
         return;
     }
-    if (key == EventKeyboard::KeyCode::KEY_R) {
+    if (key == EventKeyboard::KeyCode::KEY_TAB) {
         if (_tracked.empty()) {
             _lockId = 0;
             return;
@@ -1285,24 +1974,14 @@ void AlienFleet::onKey(EventKeyboard::KeyCode key)
                 setLock(front);
             }
         }
-    } else if (key == EventKeyboard::KeyCode::KEY_E) {
-        if (_tracked.empty()) {
-            _lockId = 0;
-            return;
-        }
-        int idx = -1;
-        for (size_t i = 0; i < _tracked.size(); i++) {
-            if (_tracked[i] == _lockId) {
-                idx = (int)i;
-            }
-        }
-        const int n = (int)_tracked.size();
-        idx = (idx + 1) % n;
-        setLock(_tracked[idx]);
-    } else if (key == EventKeyboard::KeyCode::KEY_F) {
+    } else if (key == EventKeyboard::KeyCode::KEY_R) {
         fireMissile();
-    } else if (key == EventKeyboard::KeyCode::KEY_Q) {
+    } else if (key == EventKeyboard::KeyCode::KEY_W) {
         triggerEmp();
+    } else if (key == EventKeyboard::KeyCode::KEY_Q) {
+        onQ();
+    } else if (key == EventKeyboard::KeyCode::KEY_E) {
+        onE();
     }
 }
 
@@ -1310,7 +1989,12 @@ void AlienFleet::onKey(EventKeyboard::KeyCode key)
 void AlienFleet::fireMissile()
 {
     // An empty magazine can't fire until the reload finishes.
-    if (_shipDead || _missileAmmo <= 0 || _missileReload > 0.0f) {
+    if (_shipDead) {
+        return;
+    }
+    if (_missileAmmo <= 0 || _missileReload > 0.0f) {
+        _ab[3].denied = kAbDenied;
+        AudioEngine::play2d("sfx/generated/ability_denied.ogg", false, 0.4f);
         return;
     }
     _missileAmmo--;
@@ -1332,6 +2016,30 @@ void AlienFleet::fireMissile()
     if (sid >= 0) {
         AudioEngine::setCurrentTime(sid, kLaunchSkipSeconds);
     }
+}
+
+// One lethal hit at the given point. The mothership survives until its last hit. Others explode, drop and score.
+bool AlienFleet::hitAlien(size_t idx, const Vec2 &at)
+{
+    if (idx >= _aliens.size()) {
+        return false;
+    }
+    if (_aliens[idx].mothership) {
+        explodeAt(at, 1.0f);
+        if (++_aliens[idx].hits < kMothershipHits) {
+            return false;
+        }
+        explodeAt(_aliens[idx].pos, 2.0f);
+        registerKill(true);
+        _mothershipId = 0;
+        _aliens.erase(_aliens.begin() + idx);
+        return true;
+    }
+    explodeAt(at, 1.0f);
+    dropAt(_aliens[idx].pos);
+    registerKill(false);
+    _aliens.erase(_aliens.begin() + idx);
+    return true;
 }
 
 void AlienFleet::explodeAt(const Vec2 &p, float size)
@@ -1419,21 +2127,8 @@ void AlienFleet::updateMissiles(float delta)
             }
         }
         bool gone = false;
-        if (hit >= 0 && _aliens[hit].mothership) {
-            // The mothership takes a hit and stays until its last one. Its destruction ends the spawning.
-            explodeAt(m.pos, 1.0f);
-            gone = true;
-            if (++_aliens[hit].hits >= kMothershipHits) {
-                explodeAt(_aliens[hit].pos, 2.0f);
-                registerKill(true);
-                _mothershipId = 0;
-                _aliens.erase(_aliens.begin() + hit);
-            }
-        } else if (hit >= 0) {
-            explodeAt(m.pos, 1.0f);
-            dropAt(_aliens[hit].pos);
-            registerKill(false);
-            _aliens.erase(_aliens.begin() + hit);
+        if (hit >= 0) {
+            hitAlien((size_t)hit, m.pos);
             gone = true;
         } else if (shocked) {
             explodeAt(m.pos, 0.8f);
@@ -1609,15 +2304,6 @@ void AlienFleet::updateVictory(float delta)
     }
 }
 
-static void drawRing(DrawNode *d, const Vec2 &c, float r, const Color4F &col)
-{
-    const int n = 40;
-    for (int i = 0; i < n; i++) {
-        const float a0 = 6.2832f * i / n;
-        const float a1 = 6.2832f * (i + 1) / n;
-        d->drawSegment(c + Vec2(cosf(a0), sinf(a0)) * r, c + Vec2(cosf(a1), sinf(a1)) * r, 1.5f, col);
-    }
-}
 
 // Flames: six flickering tongues around a burning body. Each one flickers at its own rate and the ring slowly turns.
 static void drawFlames(DrawNode *d, const Vec2 &c, float clock, float size)
@@ -1687,7 +2373,24 @@ float AlienFleet::zoomToSee() const
 void AlienFleet::drawEffects()
 {
     drawEmp();
+    drawAbilityFx();
     drawPickups();
+    // Amber brackets show only on a raider a live missile is homing into, or one a lance fired now would strike.
+    const Vec2 nose = static_cast<const Ship *>(_ship)->noseDirection();
+    const Vec2 lanceFrom = shipLocal() + nose * 12.0f;
+    auto lanceWouldHit = [&](const Alien &a) {
+        const Vec2 rel = a.pos - lanceFrom;
+        const float along = rel.dot(nose);
+        return along > 0.0f && along <= _screenH && (rel - nose * along).length() < kLanceHitR;
+    };
+    auto missileHoming = [&](int id) {
+        for (const Missile &m : _missiles) {
+            if (m.targetId == id) {
+                return true;
+            }
+        }
+        return false;
+    };
     for (int id : _tracked) {
         const int idx = indexOfAlien(id);
         if (idx < 0) {
@@ -1695,6 +2398,9 @@ void AlienFleet::drawEffects()
         }
         const Vec2 c = _aliens[idx].pos;
         const bool locked = (id == _lockId);
+        if (!locked && !missileHoming(id) && !lanceWouldHit(_aliens[idx])) {
+            continue;
+        }
         const Color4F col = locked ? Color4F(1.0f, 0.2f, 0.2f, 1.0f) : Color4F(1.0f, 0.75f, 0.2f, 0.9f);
         const float h = 12.0f, L = 5.0f;
         const float xs[4] = {-1.0f, 1.0f, 1.0f, -1.0f};
