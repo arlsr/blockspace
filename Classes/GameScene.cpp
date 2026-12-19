@@ -301,6 +301,12 @@ bool GameScene::init()
             Director::getInstance()->end();
             return;
         }
+        // R on the game over screen: unpause the director and start a fresh game.
+        if (key == EventKeyboard::KeyCode::KEY_R && fleet->isGameOver()) {
+            Director::getInstance()->resume();
+            Director::getInstance()->replaceScene(GameScene::createScene());
+            return;
+        }
         fleet->onKey(key);
         float s = world->getScale();
         if (key == EventKeyboard::KeyCode::KEY_MINUS || key == EventKeyboard::KeyCode::KEY_KP_MINUS) {
