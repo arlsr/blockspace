@@ -43,21 +43,23 @@ Ship::~Ship()
 {
 }
 
+// Shift is tracked here so that Shift plus a side key strafes. Only one player ship exists.
+static bool shiftDown = false;
+
 // Implementation of the keyboard event callback function prototype
 void Ship::onKeyPressed(cocos2d::EventKeyboard::KeyCode keyCode, cocos2d::Event* event)
 {
-	// Double-tap a side key to strafe. Held keys repeating do not count as a second tap.
+	// Shift held plus a side key strafes once. Held keys repeating do not strafe again.
+	if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_LEFT_SHIFT || keyCode == cocos2d::EventKeyboard::KeyCode::KEY_RIGHT_SHIFT)
+		shiftDown = true;
 	if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_LEFT_ARROW || keyCode == cocos2d::EventKeyboard::KeyCode::KEY_RIGHT_ARROW) {
 		const int side = keyCode == cocos2d::EventKeyboard::KeyCode::KEY_LEFT_ARROW ? 0 : 1;
 		bool &held = side == 0 ? leftHeld : rightHeld;
 		if (!held) {
 			held = true;
-			if (tapTime - lastPressTime[side] < 0.3f) {
+			if (shiftDown) {
 				strafe(side == 0 ? -1 : 1);
 				strafeHold[side] = true;
-				lastPressTime[side] = -10.0f;
-			} else {
-				lastPressTime[side] = tapTime;
 			}
 		}
 	}
@@ -109,6 +111,8 @@ void Ship::strafe(int side)
 
 void Ship::onKeyReleased(cocos2d::EventKeyboard::KeyCode keyCode, cocos2d::Event* event)
 {
+	if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_LEFT_SHIFT || keyCode == cocos2d::EventKeyboard::KeyCode::KEY_RIGHT_SHIFT)
+		shiftDown = false;
 	if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_LEFT_ARROW)
 		leftHeld = strafeHold[0] = false;
 	else if (keyCode == cocos2d::EventKeyboard::KeyCode::KEY_RIGHT_ARROW)
@@ -363,10 +367,10 @@ void Ship::update(float delta)
 		return;
 	}
 	if (rotatingLeft && !strafeHold[0]) {
-		this->setRotation(this->getRotation() - (100 * delta));
+		this->setRotation(this->getRotation() - (200 * delta));
 	}
 	if (rotatingRight && !strafeHold[1]) {
-		this->setRotation(this->getRotation() + (100 * delta));
+		this->setRotation(this->getRotation() + (200 * delta));
 	}
 	// Textures are cached once and swapped only when the thrust state changes.
 	if (!texShip) {

@@ -25,7 +25,7 @@ const int kNearMissPoints = 50;
 const float kEmpRadius = 1.0f;      // EMP reach in screen heights
 const float kEmpStun = 3.0f;        // seconds a raider stays stunned
 const int kMissileMagazine = 5;     // missiles per magazine
-const float kMissileReload = 3.0f;  // seconds to refill an empty magazine
+const float kMissileReload = 6.0f;  // seconds to refill an empty magazine
 const float kEmpRecharge = 30.0f;   // seconds before the EMP can fire again
 const int kShieldHits = 2;           // hits the shield takes before it deactivates
 const float kShieldDownTime = 60.0f; // seconds the shield stays down         // seconds the player's ship burns             // seconds
@@ -1077,6 +1077,29 @@ void AlienFleet::updateLance(float delta)
     }
 }
 
+// Point defence: the closest player missile within one screen of the alien is shot down by one bolt that leads it.
+// Returns false when no missile is in reach, so the caller can aim at the ship instead.
+bool AlienFleet::pointDefend(const Alien &a)
+{
+    int pdTarget = -1;
+    float best = _screenH;
+    for (size_t j = 0; j < _missiles.size(); j++) {
+        const float d = _missiles[j].pos.distance(a.pos);
+        if (d < best) {
+            best = d;
+            pdTarget = (int)j;
+        }
+    }
+    if (pdTarget < 0) {
+        return false;
+    }
+    const Missile &mt = _missiles[pdTarget];
+    const Vec2 aim = mt.pos + mt.vel * (best / 520.0f);
+    fireAt(a.pos, aim, true);
+    _bolts.back().intercept = true;
+    return true;
+}
+
 // One repair step: the fire goes out first, then the shield comes back to one hit left, then to full.
 void AlienFleet::repairOneStep()
 {
@@ -1416,6 +1439,15 @@ void AlienFleet::triggerEmp()
         _rings.push_back({_empOrigin, 4.0f, 36.0f, _clock, 0.35f, Color4F(1.0f, 1.0f, 1.0f, 1.0f)});
         _callout = "FIRE OUT";
         _calloutAt = _clock;
+        const float bradius = kEmpRadius * _screenH;
+        for (size_t i = 0; i < _bolts.size();) {
+            if (_bolts[i].pos.distance(_empOrigin) < bradius) {
+                _bolts[i] = _bolts.back();
+                _bolts.pop_back();
+            } else {
+                ++i;
+            }
+        }
         AudioEngine::play2d("sfx/generated/ability_ready.ogg", false, 0.6f);
         return;
     }
@@ -1779,27 +1811,8 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
         // Two cannons fire a volley every 0.4 to 0.6 s. A missile within one screen takes priority over the ship.
         a.fireTimer -= delta;
         if (a.fireTimer <= 0.0f) {
-            int pdTarget = -1;
-            float best = _screenH;
-            for (size_t j = 0; j < _missiles.size(); j++) {
-                const float d = _missiles[j].pos.distance(a.pos);
-                if (d < best) {
-                    best = d;
-                    pdTarget = (int)j;
-                }
-            }
             std::uniform_real_distribution<float> jitter(0.0f, 1.0f);
-            if (pdTarget >= 0) {
-                // Point defence: the bolts lead the missile, and a bolt that reaches it destroys it.
-                const Missile &mt = _missiles[pdTarget];
-                const Vec2 aim = mt.pos + mt.vel * (best / 520.0f);
-                const Vec2 dir = (aim - a.pos).getNormalized();
-                const Vec2 perp(-dir.y, dir.x);
-                fireAt(a.pos + perp * 8.0f, aim, true);
-                _bolts.back().intercept = true;
-                fireAt(a.pos - perp * 8.0f, aim, true);
-                _bolts.back().intercept = true;
-            } else if (dShip < _screenH) {
+            if (!pointDefend(a) && dShip < _screenH) {
                 const Vec2 dir = (ship - a.pos).getNormalized();
                 const Vec2 perp(-dir.y, dir.x);
                 fireAt(a.pos + perp * 8.0f, ship, true);
@@ -1828,8 +1841,12 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
         }
         a.fireTimer -= delta;
         // Bolts reach one screen, so a scout holds fire until it is that close. Scouts fire less often than standard raiders.
-        if (a.fireTimer <= 0.0f && dShip < _screenH) {
-            fireAt(a.pos, ship, true);
+        if (a.fireTimer <= 0.0f) {
+            // Missiles in reach take priority over the ship. Otherwise fire at the ship once it is in range.
+            if (!pointDefend(a) && dShip < _screenH) {
+                fireAt(a.pos, ship, true);
+                _bolts.back().fromScout = scout;
+            }
             a.fireTimer = scout ? 1.2f + 0.6f * jitter(_rng) : 0.8f + 0.6f * jitter(_rng);
         }
     } else {
@@ -1845,7 +1862,10 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
             vel = vel.getNormalized() * 80.0f;
         }
         a.fireTimer -= delta;
-        if (a.fireTimer <= 0.0f) {
+        if (a.fireTimer <= 0.0f && pointDefend(a)) {
+            // A missile in reach is shot down before the alien bombs land.
+            a.fireTimer = 0.4f + 0.2f * jitter(_rng);
+        } else if (a.fireTimer <= 0.0f) {
             Vec2 target;
             if (pickLandTarget(a.pos, target, kLandBoltMaxScreens * _screenH)) {
                 // Unscorched land is in range: fire, and climb back toward the cruising orbit of 1.3 radii.
@@ -2025,7 +2045,7 @@ bool AlienFleet::hitAlien(size_t idx, const Vec2 &at)
         return false;
     }
     if (_aliens[idx].mothership) {
-        explodeAt(at, 1.0f);
+        explodeAt(at, 1.0f * _blastScale);
         if (++_aliens[idx].hits < kMothershipHits) {
             return false;
         }
@@ -2035,7 +2055,7 @@ bool AlienFleet::hitAlien(size_t idx, const Vec2 &at)
         _aliens.erase(_aliens.begin() + idx);
         return true;
     }
-    explodeAt(at, 1.0f);
+    explodeAt(at, 1.0f * _blastScale);
     dropAt(_aliens[idx].pos);
     registerKill(false);
     _aliens.erase(_aliens.begin() + idx);
@@ -2117,6 +2137,10 @@ void AlienFleet::updateMissiles(float delta)
             }
         }
 
+        // The blast grows with the kill multiplier: x0.4 size at x1, full size at x5.
+        const int chainLevel = std::min(5, std::max(1, (int)_chain));
+        const float blastScale = 0.4f + 0.15f * (float)(chainLevel - 1);
+
         // Collisions: any raider, the planet's surface, or burn-out.
         int hit = -1;
         for (size_t j = 0; j < _aliens.size(); j++) {
@@ -2128,14 +2152,16 @@ void AlienFleet::updateMissiles(float delta)
         }
         bool gone = false;
         if (hit >= 0) {
+            _blastScale = blastScale;
             hitAlien((size_t)hit, m.pos);
+            _blastScale = 1.0f;
             gone = true;
         } else if (shocked) {
-            explodeAt(m.pos, 0.8f);
+            explodeAt(m.pos, 0.8f * blastScale);
             gone = true;
         } else if (m.age > kMissileLife) {
             // Burn-out: steam over sea, a scorch over land, nothing in space.
-            explodeAt(m.pos, 0.6f);
+            explodeAt(m.pos, 0.6f * blastScale);
             impactAt(m.pos);
             gone = true;
         }
@@ -2556,6 +2582,7 @@ void AlienFleet::drawFleet()
     }
     // Laser bolts are short red-orange streaks trailing behind their direction of travel.
     for (const Bolt &b : _bolts) {
-        _fx->drawSegment(b.pos - b.vel.getNormalized() * 10.0f, b.pos, 0.8f, Color4F(1.0f, 0.3f, 0.2f, 1.0f));
+        const float tail = b.fromScout ? 3.0f : 10.0f; // scout shots have a short trail
+        _fx->drawSegment(b.pos - b.vel.getNormalized() * tail, b.pos, 0.8f, Color4F(1.0f, 0.3f, 0.2f, 1.0f));
     }
 }

@@ -51,6 +51,7 @@ private:
         bool aimedAtShip;
         bool intercept;         // point-defence bolt: destroys the first missile it reaches
         bool grazed = false;    // a near miss has already been scored for this bolt
+        bool fromScout = false; // fired by a scout, drawn with a shorter trail
     };
     struct Puff {
         cocos2d::Vec2 pos;
@@ -264,6 +265,8 @@ private:
     struct Drain { int id; float t0; float dur; }; // energy draining from a raider whose mark ran out unused
     std::vector<Drain> _drains;
     void repairOneStep();
+    bool pointDefend(const Alien &a);
+    float _blastScale = 1.0f;              // size scale for the blast a missile hit makes, set from the kill multiplier
     bool _alarmArmed = true;               // the mothership alarm can sound again
     std::vector<Chunk> _chunks;
     std::vector<Fireball> _fireballs;
