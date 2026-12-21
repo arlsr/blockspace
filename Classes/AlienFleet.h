@@ -14,7 +14,7 @@ public:
     static AlienFleet* create(cocos2d::Node* planet, cocos2d::Node* ship, float screenHeight);
     bool initFleet(cocos2d::Node* planet, cocos2d::Node* ship, float screenHeight);
     void update(float delta) override;
-    // Keys: R locks the raider nearest dead ahead, then cycles the longest-unlocked; E steps to the next tracked raider; F fires a missile.
+    // Keys: Tab locks and cycles, Q harpoon, W nova, E singularity, R missile, F warp vault.
     void onKey(cocos2d::EventKeyboard::KeyCode key);
     bool isGameOver() const { return _gameOver; }
     float zoomToSee() const; // zoom at which the nearest tracked raider reaches the screen edge, or 0 if none
@@ -22,7 +22,7 @@ public:
     void setLockDisplay(cocos2d::DrawNode* tab, cocos2d::Label* label) { _lockTab = tab; _lockLabel = label; }
     // Shield status label above the console's right end.
     void setShieldLabel(cocos2d::Label* label) { _shieldLabel = label; }
-    void setAbilityBar(cocos2d::DrawNode* node, cocos2d::Label* const labels[4]) { _abBar = node; for (int i = 0; i < 4; i++) { _abLabels[i] = labels[i]; } }
+    void setAbilityBar(cocos2d::DrawNode* node, cocos2d::Label* const labels[5]) { _abBar = node; for (int i = 0; i < 5; i++) { _abLabels[i] = labels[i]; } }
     void setMissileIcons(cocos2d::DrawNode* node) { _missileIcons = node; }
     void setScoreLabels(cocos2d::Label* score, cocos2d::Label* callout) { _scoreLabel = score; _calloutLabel = callout; }
 
@@ -120,8 +120,28 @@ private:
     struct Ring { cocos2d::Vec2 pos; float r0, r1, born, life; cocos2d::Color4F col; };
     std::vector<Ring> _rings;
     void onQ();
-    void onE();
+    void onF();   // Warp Vault
     void updateDash(float delta);
+    // Singularity (E): a thrown seed opens a black hole that drags raiders and bolts in, then collapses in a flare.
+    struct HoleBit { float r, a, w, in, life; cocos2d::Color4F col; }; // debris spiralling in, polar about the hole
+    struct Hole {
+        bool live = false;
+        bool opened = false;      // the seed has arrived and the horizon is open
+        bool collapsing = false;  // the final collapse has started
+        cocos2d::Vec2 from, pos;  // planet-local throw start and hole centre
+        float age = 0.0f;         // seconds since the throw
+        int eaten = 0;            // raiders swallowed by this hole
+        std::vector<HoleBit> bits;
+    };
+    Hole _hole;
+    float _holeFlashAt = -100.0f;   // game time of the last collapse flare
+    cocos2d::Vec2 _holeFlashPos;    // where it went off, planet-local
+    void onE();
+    void updateBlackHole(float delta);
+    void consumeAlien(size_t idx);
+    void collapseHole();
+    void drawBlackHole();
+    float holeSize() const;   // horizon scale, 0 to 1, from growth and collapse
     bool _dashWas = false;
     float _phaseLeft = 0.0f;   // bolt immunity, seconds
     float _ghostTimer = 0.0f;
@@ -244,11 +264,11 @@ private:
         float flash = 0.0f;  // seconds left on the ready flash
         float denied = 0.0f; // seconds left on the denied shake
     };
-    Ability _ab[4];          // 0 = Q, 1 = W (EMP), 2 = E, 3 = R (missiles)
+    Ability _ab[5];          // 0 = Q, 1 = W (EMP), 2 = E (singularity), 3 = R (missiles), 4 = F (warp vault)
     float _empAt = -100.0f;            // game time of the last pulse
     cocos2d::Vec2 _empOrigin;          // where the last pulse went off, planet-local
     cocos2d::DrawNode *_abBar = nullptr;
-    cocos2d::Label *_abLabels[4] = {nullptr, nullptr, nullptr, nullptr};
+    cocos2d::Label *_abLabels[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
     void triggerEmp();
     bool abilityReady(int i);
     void startCooldown(int i, float s);

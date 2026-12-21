@@ -254,15 +254,15 @@ bool GameScene::init()
         fleet->setShieldLabel(shieldLabel);
     }
 
-    // Ability bar: Q, W and E slots above the console centre.
+    // Ability bar: Q, W, E, R and F slots above the console centre.
     {
         auto abilityBar = DrawNode::create();
         abilityBar->setPosition(cx, hudTop + 36.0f);
         this->addChild(abilityBar, 2);
-        const char *keys[4] = {"Q", "W", "E", "R"};
-        Label *cds[4] = {nullptr, nullptr, nullptr, nullptr};
-        for (int i = 0; i < 4; i++) {
-            const float sx = -51.0f + 34.0f * i;
+        const char *keys[5] = {"Q", "W", "E", "R", "F"};
+        Label *cds[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+        for (int i = 0; i < 5; i++) {
+            const float sx = -68.0f + 34.0f * i;
             auto key = Label::createWithTTF(keys[i], "fonts/ShareTechMono-Regular.ttf", 9);
             key->setAnchorPoint(Vec2(0.0f, 1.0f));
             key->setPosition(sx - 10.0f, 11.0f);

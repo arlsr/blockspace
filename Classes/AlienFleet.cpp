@@ -74,6 +74,15 @@ constexpr float kQMarkWindow = 4.0f;
 constexpr float kECooldown = 12.0f;
 constexpr float kVaultReach = 12.0f;  // px, raiders this close to the dash path are stunned
 constexpr float kVaultStun = 1.5f;
+constexpr float kHoleCooldown = 18.0f;  // s
+constexpr float kHoleThrow = 240.0f;    // px ahead of the nose where the hole opens
+constexpr float kHoleSeedTime = 0.2f;   // s the seed takes to get there
+constexpr float kHoleGrow = 0.35f;      // s for the horizon to open
+constexpr float kHoleLife = 3.0f;       // s of pull once open
+constexpr float kHoleCollapse = 0.3f;   // s from collapse start to the flare
+constexpr float kHolePull = 0.4f;       // pull reach in screen heights
+constexpr float kHoleCore = 14.0f;      // px, event horizon radius
+constexpr float kHoleStun = 1.5f;       // s, flare stun on raiders in reach
 constexpr float kPlanetRadius = 950.0f;  // px, Earth
 constexpr float kAbFlash = 0.35f;   // s, ready flash length
 constexpr float kAbDenied = 0.2f;   // s, denied shake length
@@ -626,6 +635,7 @@ void AlienFleet::update(float delta)
     updateLance(delta);
     updateMark(delta);
     updateDash(delta);
+    updateBlackHole(delta);
     updateBurning(delta);
     updatePickups(delta);
     updateTargeting();
@@ -1138,14 +1148,14 @@ void AlienFleet::updateMark(float delta)
 }
 
 // Warp Vault (E): a 180 px dash along the nose. Bolts pass through for 0.35 s. Raiders next to the path are stunned on landing.
-void AlienFleet::onE()
+void AlienFleet::onF()
 {
-    if (_shipDead || _gameOver || _doomStarted || !abilityReady(2)) {
+    if (_shipDead || _gameOver || _doomStarted || !abilityReady(4)) {
         return;
     }
     Ship *s = static_cast<Ship *>(_ship);
     s->startDash();
-    startCooldown(2, kECooldown);
+    startCooldown(4, kECooldown);
     _phaseLeft = 0.35f;
     _dashPath.clear();
     _dashPath.push_back(shipLocal());
@@ -1208,6 +1218,238 @@ void AlienFleet::updateDash(float delta)
     _dashWas = dashNow;
 }
 
+// Stable 0..1 hash, so the hole's particles keep their paths from frame to frame.
+static float holeHash(int k)
+{
+    unsigned int x = (unsigned int)k * 2654435761u + 0x9e3779b9u;
+    x ^= x >> 13;
+    x *= 0x5bd1e995u;
+    x ^= x >> 15;
+    return (float)(x & 0xffffu) / 65535.0f;
+}
+
+// Singularity: throws a seed ahead of the nose. It opens into a black hole where it lands.
+void AlienFleet::onE()
+{
+    if (_shipDead || _gameOver || _doomStarted || !abilityReady(2)) {
+        return;
+    }
+    const Vec2 nose = static_cast<const Ship *>(_ship)->noseDirection();
+    startCooldown(2, kHoleCooldown);
+    _hole = Hole();
+    _hole.live = true;
+    _hole.from = shipLocal() + nose * 12.0f;
+    _hole.pos = _hole.from + nose * kHoleThrow;
+    AudioEngine::play2d("sfx/generated/singularity_open.ogg", false, 0.8f);
+}
+
+float AlienFleet::holeSize() const
+{
+    if (!_hole.live || _hole.age < kHoleSeedTime) {
+        return 0.0f;
+    }
+    const float h = _hole.age - kHoleSeedTime;
+    if (h < kHoleGrow) {
+        const float k = 1.0f - h / kHoleGrow;
+        return 1.0f - k * k * k;
+    }
+    if (h < kHoleLife) {
+        return 1.0f + 0.06f * sinf((h - kHoleGrow) * 9.0f);
+    }
+    const float k = std::min(1.0f, (h - kHoleLife) / kHoleCollapse);
+    return (1.0f - k) * (1.0f - k);
+}
+
+// Pulls raiders into a clockwise spiral and swallows them at the horizon. Alien bolts bend in and vanish.
+// The mothership is too massive to move. After kHoleLife the hole collapses, then flares.
+void AlienFleet::updateBlackHole(float delta)
+{
+    if (!_hole.live) {
+        return;
+    }
+    _hole.age += delta;
+    const Vec2 c = _hole.pos;
+    const float core = kHoleCore * std::max(0.2f, holeSize());
+    for (size_t i = 0; i < _hole.bits.size();) {
+        HoleBit &b = _hole.bits[i];
+        b.life -= delta;
+        b.in += 260.0f * delta;
+        b.r -= b.in * delta;
+        b.a -= b.w * delta * std::min(6.0f, 40.0f / std::max(b.r, 4.0f));
+        if (b.life <= 0.0f || b.r <= core * 0.7f) {
+            _hole.bits[i] = _hole.bits.back();
+            _hole.bits.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    if (_hole.age < kHoleSeedTime) {
+        return;
+    }
+    const float h = _hole.age - kHoleSeedTime;
+    if (!_hole.opened) {
+        _hole.opened = true;
+        _rings.push_back({c, 2.0f, 46.0f, _clock, 0.35f, Color4F(1.0f, 0.75f, 1.0f, 1.0f)});
+        _rings.push_back({c, 70.0f, 4.0f, _clock, 0.4f, Color4F(0.6f, 0.35f, 1.0f, 1.0f)});
+        AudioEngine::play2d("sfx/generated/singularity_hum.ogg", false, 0.6f);
+    }
+    if (!_hole.collapsing && h >= kHoleLife) {
+        _hole.collapsing = true;
+        AudioEngine::play2d("sfx/generated/singularity_collapse.ogg", false, 0.9f);
+    }
+    if (h >= kHoleLife + kHoleCollapse) {
+        collapseHole();
+        return;
+    }
+    const float reach = kHolePull * _screenH;
+    const float strength = h < kHoleGrow ? h / kHoleGrow : (h < kHoleLife ? 1.0f : 1.6f);
+    const float eatR = kHoleCore + 4.0f;
+    for (size_t i = 0; i < _aliens.size();) {
+        Alien &a = _aliens[i];
+        const Vec2 d = c - a.pos;
+        const float dist = d.length();
+        if (a.mothership || dist >= reach) {
+            ++i;
+            continue;
+        }
+        if (dist < eatR) {
+            consumeAlien(i);
+            continue;
+        }
+        // Drag grows steeply towards the core, with a swirl. The raider's own speed bleeds away and it can't fire deep in.
+        const Vec2 n = d / dist;
+        const Vec2 t(-n.y, n.x);
+        const float k = 1.0f - dist / reach;
+        const float in = (70.0f + 430.0f * k * k) * strength;
+        if (in * delta >= dist) {
+            a.pos = c;
+        } else {
+            a.pos += (n * in + t * (in * 0.55f)) * delta;
+        }
+        a.vel *= std::max(0.0f, 1.0f - 3.0f * k * delta);
+        if (k > 0.4f) {
+            a.fireTimer = std::max(a.fireTimer, 0.3f);
+        }
+        ++i;
+    }
+    for (size_t i = 0; i < _bolts.size();) {
+        Bolt &b = _bolts[i];
+        const Vec2 d = c - b.pos;
+        const float dist = d.length();
+        if (dist < eatR) {
+            _hole.bits.push_back({std::max(dist, core + 2.0f), atan2f(-d.y, -d.x), 3.0f, 60.0f, 0.6f, Color4F(1.0f, 0.5f, 0.3f, 1.0f)});
+            _bolts[i] = _bolts.back();
+            _bolts.pop_back();
+            continue;
+        }
+        if (dist < reach) {
+            // Bent at constant speed. A bent land bolt no longer has a land target.
+            const float speed = b.vel.length();
+            b.vel += d / dist * (1600.0f * (1.0f - dist / reach) * strength * delta);
+            b.vel = b.vel.getNormalized() * speed;
+            if (!b.intercept) {
+                b.aimedAtShip = true;
+            }
+        }
+        ++i;
+    }
+}
+
+// A raider crosses the horizon: it shreds into debris that spirals in, and counts as a kill.
+void AlienFleet::consumeAlien(size_t idx)
+{
+    const Vec2 c = _hole.pos;
+    const Vec2 rel = _aliens[idx].pos - c;
+    const float r0 = std::max(kHoleCore + 2.0f, rel.length());
+    const float a0 = atan2f(rel.y, rel.x);
+    std::uniform_real_distribution<float> jit(-0.5f, 0.5f);
+    for (int k = 0; k < 22; k++) {
+        const float f = k / 22.0f;
+        const Color4F col = k % 3 == 0 ? Color4F(1.0f, 0.95f, 0.85f, 1.0f)
+                          : (k % 3 == 1 ? Color4F(1.0f, 0.55f, 0.2f, 1.0f) : Color4F(0.7f, 0.5f, 1.0f, 1.0f));
+        _hole.bits.push_back({r0 + 10.0f * jit(_rng) + 14.0f * f, a0 + 0.8f * jit(_rng), 4.0f + 3.0f * f,
+                              20.0f + 40.0f * f, 1.2f, col});
+    }
+    _rings.push_back({c, kHoleCore * 3.5f, kHoleCore, _clock, 0.3f, Color4F(1.0f, 0.7f, 0.4f, 1.0f)});
+    _hole.eaten++;
+    registerKill(false);
+    if (_hole.eaten >= 3) {
+        static char eatBuf[24];
+        snprintf(eatBuf, sizeof(eatBuf), "SINGULARITY x%d", _hole.eaten);
+        _callout = eatBuf;
+        _calloutAt = _clock;
+    }
+    AudioEngine::play2d("sfx/generated/singularity_consume.ogg", false, 0.85f);
+    _aliens.erase(_aliens.begin() + idx);
+}
+
+// The hole collapses and flares. Raiders in the inner half catch fire, the rest of the reach is stunned and
+// shoved out, bolts in reach are wiped, and a mothership in the inner half takes one hit.
+void AlienFleet::collapseHole()
+{
+    const Vec2 c = _hole.pos;
+    const float reach = kHolePull * _screenH;
+    int caught = 0;
+    for (Alien &a : _aliens) {
+        if (a.mothership) {
+            continue;
+        }
+        const float dist = a.pos.distance(c);
+        if (dist >= reach) {
+            continue;
+        }
+        if (dist < reach * 0.5f) {
+            if (a.burn <= 0.0f) {
+                a.burn = a.kind == kScout ? 0.01f : kAlienBurnTime;
+            }
+            caught++;
+        } else {
+            a.stun = std::max(a.stun, kHoleStun);
+        }
+        if (dist > 0.001f) {
+            a.vel += (a.pos - c) / dist * (160.0f * (1.0f - dist / reach));
+        }
+    }
+    for (size_t i = 0; i < _bolts.size();) {
+        if (_bolts[i].pos.distance(c) < reach) {
+            _bolts[i] = _bolts.back();
+            _bolts.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    const int mi = _mothershipId != 0 ? indexOfAlien(_mothershipId) : -1;
+    if (mi >= 0 && _aliens[mi].pos.distance(c) < reach * 0.5f) {
+        if (_aliens[mi].hits + 1 >= kMothershipHits) {
+            hitAlien((size_t)mi, _aliens[mi].pos);
+        } else {
+            _aliens[mi].hits++;
+            _rings.push_back({_aliens[mi].pos, 6.0f, 40.0f, _clock, 0.4f, Color4F(1.0f, 0.6f, 0.3f, 1.0f)});
+        }
+    }
+    _rings.push_back({c, 2.0f, reach * 0.5f, _clock, 0.35f, Color4F(1.0f, 1.0f, 1.0f, 1.0f)});
+    _rings.push_back({c, 2.0f, reach * 0.3f, _clock, 0.25f, Color4F(1.0f, 0.7f, 0.35f, 1.0f)});
+    _rings.push_back({c, 0.0f, reach * 0.75f, _clock, 0.5f, Color4F(1.0f, 0.45f, 0.8f, 1.0f)});
+    _rings.push_back({c, 4.0f, reach, _clock, 0.7f, Color4F(0.6f, 0.35f, 1.0f, 1.0f)});
+    std::uniform_real_distribution<float> angle(0.0f, 6.2832f);
+    std::uniform_real_distribution<float> speed(150.0f, 650.0f);
+    std::uniform_real_distribution<float> life(0.4f, 1.1f);
+    for (int i = 0; i < 70; i++) {
+        const float a = angle(_rng);
+        _sparks.push_back({c, Vec2(cosf(a), sinf(a)) * speed(_rng), life(_rng)});
+    }
+    if (caught >= 2) {
+        static char flareBuf[24];
+        snprintf(flareBuf, sizeof(flareBuf), "COLLAPSE x%d", caught);
+        _callout = flareBuf;
+        _calloutAt = _clock;
+    }
+    _holeFlashAt = _clock;
+    _holeFlashPos = c;
+    _hole.live = false;
+    _hole.bits.clear();
+}
+
 // Cooldown helpers. A slot that is not ready refuses the key and shakes.
 bool AlienFleet::abilityReady(int i)
 {
@@ -1225,10 +1467,13 @@ void AlienFleet::startCooldown(int i, float s)
     _ab[i].cdMax = s;
 }
 
-// Takes s seconds off the Q, W and E cooldowns. A cooldown that runs out chimes and flashes like a normal ready.
+// Takes s seconds off every cooldown except the missile reload. A cooldown that runs out chimes and flashes like a normal ready.
 void AlienFleet::reduceCooldowns(float s)
 {
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 5; i++) {
+        if (i == 3) {
+            continue;
+        }
         Ability &ab = _ab[i];
         if (ab.cd > 0.0f) {
             ab.cd -= s;
@@ -1244,9 +1489,9 @@ void AlienFleet::reduceCooldowns(float s)
 // Counts cooldowns and flashes down. A slot that becomes ready plays its chime and flashes.
 void AlienFleet::tickAbilities(float delta)
 {
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         Ability &ab = _ab[i];
-        if (i < 3 && ab.cd > 0.0f) {
+        if (i != 3 && ab.cd > 0.0f) {
             ab.cd -= delta;
             if (ab.cd <= 0.0f) {
                 ab.cd = 0.0f;
@@ -1269,12 +1514,13 @@ void AlienFleet::updateAbilityBar()
     _abBar->clear();
     const bool show = !_shipDead && !_gameOver;
     _abBar->setVisible(show);
-    static const Color4F kCols[4] = {Color4F(0.35f, 0.85f, 1.0f, 1.0f), Color4F(0.7f, 0.8f, 1.0f, 1.0f),
-                                     Color4F(0.75f, 0.5f, 1.0f, 1.0f), Color4F(1.0f, 0.86f, 0.55f, 1.0f)};
+    static const Color4F kCols[5] = {Color4F(0.35f, 0.85f, 1.0f, 1.0f), Color4F(0.7f, 0.8f, 1.0f, 1.0f),
+                                     Color4F(1.0f, 0.55f, 0.3f, 1.0f), Color4F(1.0f, 0.86f, 0.55f, 1.0f),
+                                     Color4F(0.75f, 0.5f, 1.0f, 1.0f)};
     const float h = 13.0f;
     _ab[3].cd = _missileReload;
     _ab[3].cdMax = kMissileReload;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         const Ability &ab = _ab[i];
         const bool ready = ab.cd <= 0.0f;
         const bool recast = i == 0 && _markId != 0 && _markLeft > 0.0f;
@@ -1308,7 +1554,7 @@ void AlienFleet::updateAbilityBar()
         if (!show) {
             continue;
         }
-        const float sx = -51.0f + 34.0f * i;
+        const float sx = -68.0f + 34.0f * i;
         const float shake = ab.denied > 0.0f ? 2.0f * sinf(3.14159265f * ab.denied / kAbDenied) : 0.0f;
         const Vec2 c(sx + shake, 0.0f);
         const Color4F col = kCols[i];
@@ -1331,6 +1577,20 @@ void AlienFleet::updateAbilityBar()
             drawRing(_abBar, c, 4.0f, glyph);
             drawRing(_abBar, c, 8.0f, glyph);
         } else if (i == 2) {
+            // Singularity: a dark core inside a hot ring, with two spiral arms.
+            _abBar->drawSolidCircle(c, 6.0f, 0.0f, 20, Color4F(glyph.r, glyph.g * 0.6f, glyph.b * 0.5f, glyph.a * 0.35f));
+            _abBar->drawSolidCircle(c, 3.5f, 0.0f, 16, Color4F(0.0f, 0.0f, 0.0f, 1.0f));
+            drawRing(_abBar, c, 4.0f, glyph);
+            for (int arm = 0; arm < 2; arm++) {
+                Vec2 prev = c + Vec2(cosf(arm * 3.14159f), sinf(arm * 3.14159f)) * 4.5f;
+                for (int s = 1; s <= 6; s++) {
+                    const float a = arm * 3.14159f + s * 0.4f;
+                    const Vec2 p = c + Vec2(cosf(a), sinf(a)) * (4.5f + s * 0.75f);
+                    _abBar->drawLine(prev, p, Color4F(glyph.r, glyph.g, glyph.b, glyph.a * (1.0f - s / 8.0f)));
+                    prev = p;
+                }
+            }
+        } else if (i == 4) {
             // Warp Vault: two forward chevrons.
             for (float x : {-4.0f, 2.0f}) {
                 _abBar->drawLine(c + Vec2(x - 2.0f, -4.0f), c + Vec2(x + 2.0f, 0.0f), glyph);
@@ -1595,8 +1855,100 @@ void AlienFleet::drawEmp()
 }
 
 // Ability visuals: the harpoon lance, the gold mark reticle, Overload arcs and the expanding rings.
+// Black hole: sinking ripples at the edge of the pull, a violet halo, matter streaming in, a Keplerian accretion
+// disk brighter on its approaching side, swallowed debris, tidal streaks on caught raiders, the black horizon and a photon ring.
+void AlienFleet::drawBlackHole()
+{
+    const float now = _clock;
+    const float reach = kHolePull * _screenH;
+    const float fk = (now - _holeFlashAt) / 0.3f;
+    if (fk >= 0.0f && fk < 1.0f) {
+        _fx->drawSolidCircle(_holeFlashPos, reach * (0.2f + 0.5f * fk), 0.0f, 48, Color4F(0.6f, 0.35f, 1.0f, 0.25f * (1.0f - fk)));
+        _fx->drawSolidCircle(_holeFlashPos, reach * (0.05f + 0.2f * fk), 0.0f, 32, Color4F(1.0f, 0.95f, 0.9f, 0.85f * (1.0f - fk)));
+    }
+    if (!_hole.live) {
+        return;
+    }
+    const Vec2 c = _hole.pos;
+    if (_hole.age < kHoleSeedTime) {
+        // The seed in flight: a dark bead in a pink rim, with a violet streak behind it.
+        const float k = _hole.age / kHoleSeedTime;
+        const Vec2 path = _hole.pos - _hole.from;
+        const Vec2 p = _hole.from + path * k;
+        _fx->drawSegment(_hole.from + path * std::max(0.0f, k - 0.4f), p, 2.5f, Color4F(0.55f, 0.3f, 1.0f, 0.35f));
+        _fx->drawSegment(_hole.from + path * std::max(0.0f, k - 0.2f), p, 1.0f, Color4F(1.0f, 0.8f, 1.0f, 0.8f));
+        _fx->drawSolidCircle(p, 4.0f, 0.0f, 12, Color4F(0.02f, 0.0f, 0.06f, 1.0f));
+        _fx->drawCircle(p, 5.0f, 0.0f, 16, false, Color4F(1.0f, 0.7f, 1.0f, 0.9f));
+        return;
+    }
+    const float h = _hole.age - kHoleSeedTime;
+    const float g = holeSize();
+    const float core = kHoleCore * g;
+    const float fade = _hole.collapsing ? g : std::min(1.0f, h / kHoleGrow);
+    for (int k = 0; k < 4; k++) {
+        const float f = fmodf(h * 0.55f + k * 0.25f, 1.0f);
+        const float alpha = 0.16f * sinf(3.14159f * f) * fade;
+        _fx->drawCircle(c, reach * (1.0f - f) + core, 0.0f, 72, false, Color4F(0.55f, 0.35f, 1.0f, alpha));
+    }
+    for (int l = 0; l < 5; l++) {
+        _fx->drawSolidCircle(c, core * (5.0f - 0.7f * l), 0.0f, 40, Color4F(0.4f, 0.15f, 0.7f, 0.05f * fade));
+    }
+    // Infalling streams, clockwise like the pull: pale violet far out, hot orange near the horizon.
+    for (int k = 0; k < 56; k++) {
+        const float seed = holeHash(k);
+        const float f = fmodf(h * (0.35f + 0.25f * holeHash(k + 101)) + seed, 1.0f);
+        auto at = [&](float ff) {
+            const float r = core + (reach - core) * (1.0f - ff) * (1.0f - ff);
+            const float a = seed * 6.2832f - 7.0f * ff * ff;
+            return c + Vec2(cosf(a), sinf(a)) * r;
+        };
+        const Color4F col(0.7f + 0.3f * f, 0.55f + 0.2f * f, 1.0f - 0.6f * f, 0.75f * sinf(3.14159f * f) * fade);
+        _fx->drawSegment(at(std::max(0.0f, f - 0.04f)), at(f), 0.6f + 0.8f * f, col);
+    }
+    // Accretion disk: inner streaks orbit fastest. Doppler beaming lifts one side.
+    for (int k = 0; k < 96; k++) {
+        const float u = holeHash(k + 300);
+        const float rr = 1.25f + 2.3f * u * u;
+        const float r = core * rr;
+        const float w = 7.0f * powf(1.25f / rr, 1.5f);
+        const float a = holeHash(k + 500) * 6.2832f - w * h;
+        const float len = 0.25f + 0.35f * holeHash(k + 700);
+        const float beam = 0.55f + 0.45f * cosf(a - 0.8f);
+        Color4F col = u < 0.3f ? Color4F(1.0f, 0.93f, 0.75f, 1.0f)
+                    : (u < 0.65f ? Color4F(1.0f, 0.58f, 0.18f, 1.0f) : Color4F(0.9f, 0.25f, 0.45f, 1.0f));
+        col.a = 0.85f * beam * fade;
+        const Vec2 p0 = c + Vec2(cosf(a + len), sinf(a + len)) * r;
+        const Vec2 p1 = c + Vec2(cosf(a + len * 0.5f), sinf(a + len * 0.5f)) * r;
+        const Vec2 p2 = c + Vec2(cosf(a), sinf(a)) * r;
+        _fx->drawSegment(p0, p1, 0.7f, col);
+        _fx->drawSegment(p1, p2, 0.7f, col);
+    }
+    for (const HoleBit &b : _hole.bits) {
+        const Vec2 p = c + Vec2(cosf(b.a), sinf(b.a)) * b.r;
+        const Vec2 q = c + Vec2(cosf(b.a + 0.18f), sinf(b.a + 0.18f)) * (b.r + 5.0f);
+        _fx->drawSegment(q, p, 1.0f, Color4F(b.col.r, b.col.g, b.col.b, std::min(1.0f, b.life * 2.0f)));
+    }
+    for (const Alien &a : _aliens) {
+        if (a.mothership) {
+            continue;
+        }
+        const Vec2 d = c - a.pos;
+        const float dist = d.length();
+        if (dist < reach * 0.6f && dist > core) {
+            const float k = 1.0f - dist / (reach * 0.6f);
+            _fx->drawSegment(a.pos, a.pos + d * (0.35f * k), 0.5f + 1.5f * k, Color4F(0.8f, 0.6f, 1.0f, 0.5f * k * fade));
+        }
+    }
+    _fx->drawSolidCircle(c, core, 0.0f, 40, Color4F(0.0f, 0.0f, 0.0f, 1.0f));
+    const float flick = 0.85f + 0.15f * sinf(now * 37.0f);
+    _fx->drawCircle(c, core * 1.08f, 0.0f, 48, false, Color4F(1.0f, 0.88f, 0.65f, flick * fade));
+    _fx->drawCircle(c, core * 1.18f, 0.0f, 48, false, Color4F(1.0f, 0.6f, 0.3f, 0.45f * fade));
+    _fx->drawCircle(c, core * 1.7f, 0.0f, 48, false, Color4F(0.85f, 0.8f, 1.0f, 0.18f * fade));
+}
+
 void AlienFleet::drawAbilityFx()
 {
+    drawBlackHole();
     const float now = _clock;
     // Energy draining from a raider whose mark ran out: purple beads stream from it into the ship.
     for (size_t i = 0; i < _drains.size();) {
@@ -2002,6 +2354,8 @@ void AlienFleet::onKey(EventKeyboard::KeyCode key)
         onQ();
     } else if (key == EventKeyboard::KeyCode::KEY_E) {
         onE();
+    } else if (key == EventKeyboard::KeyCode::KEY_F) {
+        onF();
     }
 }
 
