@@ -78,7 +78,7 @@ constexpr float kHoleCooldown = 18.0f;  // s
 constexpr float kHoleThrow = 240.0f;    // px ahead of the nose where the hole opens
 constexpr float kHoleSeedTime = 0.2f;   // s the seed takes to get there
 constexpr float kHoleGrow = 0.35f;      // s for the horizon to open
-constexpr float kHoleLife = 3.0f;       // s of pull once open
+constexpr float kHoleLife = 4.0f;       // s of pull once open
 constexpr float kHoleCollapse = 0.3f;   // s from collapse start to the flare
 constexpr float kHolePull = 0.4f;       // pull reach in screen heights
 constexpr float kHoleCore = 14.0f;      // px, event horizon radius
@@ -1302,9 +1302,11 @@ void AlienFleet::updateBlackHole(float delta)
         return;
     }
     const float reach = kHolePull * _screenH;
-    const float strength = h < kHoleGrow ? h / kHoleGrow : (h < kHoleLife ? 1.0f : 1.6f);
+    // The pull builds over the first second, so raiders feel it grow rather than snap in.
+    const float strength = std::min(1.0f, h / 1.0f);
     const float eatR = kHoleCore + 4.0f;
-    for (size_t i = 0; i < _aliens.size();) {
+    // Once the collapse starts nothing more is pulled in, so raiders still outside the horizon survive.
+    for (size_t i = 0; i < _aliens.size() && !_hole.collapsing;) {
         Alien &a = _aliens[i];
         const Vec2 d = c - a.pos;
         const float dist = d.length();
@@ -1320,19 +1322,23 @@ void AlienFleet::updateBlackHole(float delta)
         const Vec2 n = d / dist;
         const Vec2 t(-n.y, n.x);
         const float k = 1.0f - dist / reach;
-        const float in = (70.0f + 430.0f * k * k) * strength;
-        if (in * delta >= dist) {
-            a.pos = c;
-        } else {
-            a.pos += (n * in + t * (in * 0.55f)) * delta;
+        float in = (40.0f + 160.0f * k * k) * strength;
+        // Inside the centre half of the reach the pull beats any raider's speed, and it cancels the outward part of the raider's own velocity.
+        if (k > 0.5f) {
+            in = std::max(in, 320.0f * strength);
+            const float outward = -a.vel.dot(n);
+            if (outward > 0.0f) {
+                a.vel += n * outward;
+            }
         }
+        a.pos += (n * in + t * (in * 0.55f)) * delta;
         a.vel *= std::max(0.0f, 1.0f - 3.0f * k * delta);
         if (k > 0.4f) {
             a.fireTimer = std::max(a.fireTimer, 0.3f);
         }
         ++i;
     }
-    for (size_t i = 0; i < _bolts.size();) {
+    for (size_t i = 0; i < _bolts.size() && !_hole.collapsing;) {
         Bolt &b = _bolts[i];
         const Vec2 d = c - b.pos;
         const float dist = d.length();
@@ -1383,13 +1389,12 @@ void AlienFleet::consumeAlien(size_t idx)
     _aliens.erase(_aliens.begin() + idx);
 }
 
-// The hole collapses and flares. Raiders in the inner half catch fire, the rest of the reach is stunned and
-// shoved out, bolts in reach are wiped, and a mothership in the inner half takes one hit.
+// The hole collapses and flares. It destroys nothing: raiders in reach are stunned and shoved outward,
+// and bolts in reach are wiped. Only raiders already swallowed count as kills.
 void AlienFleet::collapseHole()
 {
     const Vec2 c = _hole.pos;
     const float reach = kHolePull * _screenH;
-    int caught = 0;
     for (Alien &a : _aliens) {
         if (a.mothership) {
             continue;
@@ -1398,14 +1403,7 @@ void AlienFleet::collapseHole()
         if (dist >= reach) {
             continue;
         }
-        if (dist < reach * 0.5f) {
-            if (a.burn <= 0.0f) {
-                a.burn = a.kind == kScout ? 0.01f : kAlienBurnTime;
-            }
-            caught++;
-        } else {
-            a.stun = std::max(a.stun, kHoleStun);
-        }
+        a.stun = std::max(a.stun, kHoleStun);
         if (dist > 0.001f) {
             a.vel += (a.pos - c) / dist * (160.0f * (1.0f - dist / reach));
         }
@@ -1418,15 +1416,6 @@ void AlienFleet::collapseHole()
             ++i;
         }
     }
-    const int mi = _mothershipId != 0 ? indexOfAlien(_mothershipId) : -1;
-    if (mi >= 0 && _aliens[mi].pos.distance(c) < reach * 0.5f) {
-        if (_aliens[mi].hits + 1 >= kMothershipHits) {
-            hitAlien((size_t)mi, _aliens[mi].pos);
-        } else {
-            _aliens[mi].hits++;
-            _rings.push_back({_aliens[mi].pos, 6.0f, 40.0f, _clock, 0.4f, Color4F(1.0f, 0.6f, 0.3f, 1.0f)});
-        }
-    }
     _rings.push_back({c, 2.0f, reach * 0.5f, _clock, 0.35f, Color4F(1.0f, 1.0f, 1.0f, 1.0f)});
     _rings.push_back({c, 2.0f, reach * 0.3f, _clock, 0.25f, Color4F(1.0f, 0.7f, 0.35f, 1.0f)});
     _rings.push_back({c, 0.0f, reach * 0.75f, _clock, 0.5f, Color4F(1.0f, 0.45f, 0.8f, 1.0f)});
@@ -1437,12 +1426,6 @@ void AlienFleet::collapseHole()
     for (int i = 0; i < 70; i++) {
         const float a = angle(_rng);
         _sparks.push_back({c, Vec2(cosf(a), sinf(a)) * speed(_rng), life(_rng)});
-    }
-    if (caught >= 2) {
-        static char flareBuf[24];
-        snprintf(flareBuf, sizeof(flareBuf), "COLLAPSE x%d", caught);
-        _callout = flareBuf;
-        _calloutAt = _clock;
     }
     _holeFlashAt = _clock;
     _holeFlashPos = c;
