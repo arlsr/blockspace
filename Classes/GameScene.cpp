@@ -314,8 +314,8 @@ bool GameScene::init()
             Director::getInstance()->end();
             return;
         }
-        // R on the game over screen: unpause the director and start a fresh game.
-        if (key == EventKeyboard::KeyCode::KEY_R && fleet->isGameOver()) {
+        // F5 restarts at any time. R restarts from the game over screen. Both unpause and start a fresh game.
+        if (key == EventKeyboard::KeyCode::KEY_F5 || (key == EventKeyboard::KeyCode::KEY_R && fleet->isGameOver())) {
             Director::getInstance()->resume();
             Director::getInstance()->replaceScene(GameScene::createScene());
             return;
