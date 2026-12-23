@@ -208,6 +208,7 @@ private:
     std::vector<int> _tracked;   // ids of raiders in sensor range, nearest first
     int _lockId = 0;             // raider currently locked, 0 for none
     int _nextId = 1;
+    bool _mothershipAttacked = false; // set by the first missile hit on the mothership
     int _mothershipId = 0;       // id of the living mothership, 0 once it is destroyed
     float _shipBurn = 0.0f;      // seconds the player's ship stays on fire
     int _shieldHits = 0;         // hits taken since the shield last came up

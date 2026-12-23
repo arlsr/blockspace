@@ -544,12 +544,13 @@ void AlienFleet::update(float delta)
         _spawnTimer -= delta;
         const int mi = indexOfAlien(_mothershipId);
         if (_spawnTimer <= 0.0f && mi >= 0 && _aliens.size() < kMaxAliens) {
-            _spawnTimer += mothershipRaging() ? 2.5f : 5.0f;
-            // Half are standard raiders, three in ten are scouts and one in five is a bomber.
+            // Rage pumps out bombers at 2 per second. Otherwise half are raiders, three in ten scouts and one in five bombers.
+            const bool raging = mothershipRaging();
+            _spawnTimer += raging ? 0.5f : 5.0f;
             std::uniform_real_distribution<float> roll(0.0f, 1.0f);
             const float r = roll(_rng);
             Alien a;
-            a.kind = r < 0.5f ? kRaider : (r < 0.8f ? kScout : kBomber);
+            a.kind = raging ? kBomber : (r < 0.5f ? kRaider : (r < 0.8f ? kScout : kBomber));
             const float launch = a.kind == kScout ? 250.0f : (a.kind == kBomber ? 80.0f : 150.0f);
             a.pos = _aliens[mi].pos;
             a.vel = (ship - a.pos).getNormalized() * launch;
@@ -2160,7 +2161,9 @@ void AlienFleet::updateAlien(Alien &a, float delta, const Vec2 &ship)
     }
     // Scouts hunt the ship from three screens away. Bombers never attack it and only bomb land.
     const float huntRange = a.kind == kScout ? 3.0f * _screenH : _screenH;
-    a.combat = a.kind != kBomber && dShip < huntRange;
+    // Once the mothership has been hit, every raider and scout hunts the ship at any range until the carrier dies.
+    const bool rallied = _mothershipAttacked && _mothershipId != 0;
+    a.combat = a.kind != kBomber && (dShip < huntRange || rallied);
     std::uniform_real_distribution<float> jitter(0.0f, 1.0f);
     Vec2 vel;
     if (a.combat) {
@@ -2383,6 +2386,7 @@ bool AlienFleet::hitAlien(size_t idx, const Vec2 &at)
     }
     if (_aliens[idx].mothership) {
         explodeAt(at, 1.0f * _blastScale);
+        _mothershipAttacked = true;
         if (++_aliens[idx].hits < kMothershipHits) {
             return false;
         }
